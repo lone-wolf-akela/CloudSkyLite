@@ -19,8 +19,65 @@ namespace CloudSkyLite.Editor
     /// Both assets are optional: without them the shader falls back to the procedural
     /// starfield and the procedural Milky Way band.
     /// </summary>
+    [InitializeOnLoad]
     public static class CloudSkyLiteRealSky
     {
+        public static readonly DateTime RefNewMoonUtc = new DateTime(2000, 1, 6, 18, 14, 0, DateTimeKind.Utc);
+        public const double SynodicMonthDays = 29.530588853;
+
+        static CloudSkyLiteRealSky()
+        {
+            SyncEditorUtcDays();
+        }
+
+        public static float SyncEditorUtcDays()
+        {
+            float days = (float)(DateTime.UtcNow - RefNewMoonUtc).TotalDays;
+            Shader.SetGlobalFloat("_CloudSkyLiteEditorUtcDays", days);
+            return days;
+        }
+
+        public static float ComputeOverrideDays(Vector4 dateVec)
+        {
+            int year = Mathf.Clamp(Mathf.RoundToInt(dateVec.x), 1900, 2100);
+            int month = Mathf.Clamp(Mathf.RoundToInt(dateVec.y), 1, 12);
+            int maxDay = DateTime.DaysInMonth(year, month);
+            int day = Mathf.Clamp(Mathf.RoundToInt(dateVec.z), 1, maxDay);
+            float hourF = Mathf.Repeat(dateVec.w, 24f);
+            int hour = Mathf.Clamp(Mathf.FloorToInt(hourF), 0, 23);
+            int minute = Mathf.Clamp(Mathf.RoundToInt((hourF - hour) * 60f), 0, 59);
+            DateTime local = new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Local);
+            return (float)(local.ToUniversalTime() - RefNewMoonUtc).TotalDays;
+        }
+
+        public static float ResolveMaterialLunarDays(Material mat)
+        {
+            if (mat != null && mat.HasProperty("_MoonUseOverrideDate") && mat.GetFloat("_MoonUseOverrideDate") > 0.5f)
+            {
+                if (mat.HasProperty("_MoonOverrideDays"))
+                    return mat.GetFloat("_MoonOverrideDays");
+            }
+            return SyncEditorUtcDays();
+        }
+
+        public static string FormatLunarPhaseSummary(float daysSinceRef)
+        {
+            double cycle = (daysSinceRef / SynodicMonthDays) % 1.0;
+            if (cycle < 0.0) cycle += 1.0;
+            double age = cycle * SynodicMonthDays;
+            double illum = 0.5 * (1.0 - Math.Cos(cycle * Math.PI * 2.0)) * 100.0;
+            string name;
+            if (cycle < 0.03 || cycle >= 0.97)      name = CloudSkyLiteLoc.Tr("新月", "新月", "New Moon");
+            else if (cycle < 0.22)                 name = CloudSkyLiteLoc.Tr("蛾眉月", "三日月", "Waxing Crescent");
+            else if (cycle < 0.28)                 name = CloudSkyLiteLoc.Tr("上弦月", "上弦の月", "First Quarter");
+            else if (cycle < 0.47)                 name = CloudSkyLiteLoc.Tr("盈凸月", "十三夜月", "Waxing Gibbous");
+            else if (cycle < 0.53)                 name = CloudSkyLiteLoc.Tr("满月", "満月", "Full Moon");
+            else if (cycle < 0.72)                 name = CloudSkyLiteLoc.Tr("亏凸月", "更待月", "Waning Gibbous");
+            else if (cycle < 0.78)                 name = CloudSkyLiteLoc.Tr("下弦月", "下弦の月", "Last Quarter");
+            else                                   name = CloudSkyLiteLoc.Tr("残月", "有明月", "Waning Crescent");
+            return $"{name} · {age:F1} / {SynodicMonthDays:F1} d · {illum:F0}%";
+        }
+
         // "Sources~" is ignored by Unity's asset pipeline, so the raw 10 MB of
         // catalogue + JPEG sources never enter the editor database or the build.
         public const string CelestialFolder = "Assets/CloudSkyLite/Sources~/Celestial";
@@ -31,6 +88,7 @@ namespace CloudSkyLite.Editor
         public const string GalaxyPath = GeneratedFolder + "/CloudLite_ESO_MilkyWay.png";
         public const string NasaGalaxyPath = CelestialFolder + "/NASA-SVS2020-MilkyWay.exr";
         public const string NasaOutputPath = GeneratedFolder + "/CloudLite_NASA_MilkyWay.png";
+        public const string MoonAlbedoPath = GeneratedFolder + "/CloudLite_MoonAlbedo.jpg";
         public const int Cells = 32;
         public const int DataWidth = 1024;
         public const float SearchMargin = 0.025f;

@@ -9,9 +9,14 @@
 //     AND built-in procedural starfield + Milky Way fallback!
 // ============================================================================
 
+#include "Packages/com.vrchat.base/ShaderLibrary/VRCTime.cginc"
+
 CS25D_TEX2D(_MoonAlbedoTex);
 float _MoonEnabled;
 float _AutoOppositeMoon;
+float _MoonUseOverrideDate;
+float _MoonOverrideDays;
+float _CloudSkyLiteEditorUtcDays;
 float4 _MoonDirection;
 float4 _MoonColor;
 float _MoonIntensity;
@@ -69,8 +74,47 @@ float4 _MeteorRadiant;  // x: radiant elevation (deg), y: radiant azimuth (deg),
 // ----------------------------------------------------------------------------
 // Physical Moon Disk & Phase (Lommel-Seeliger + Jensen Opposition Backscatter)
 // ----------------------------------------------------------------------------
-float3 CS25DResolveMoonDirection(float3 sunDir)
+// 2000-01-06 18:14:00 UTC (Unix 947182440) = J2000 reference New Moon; synodic month = 29.530588853 days.
+float CS25DLunarDaysSinceRef()
 {
+    if (_MoonUseOverrideDate > 0.5)
+        return _MoonOverrideDays;
+    uint vrcUtc = VRC_GetUTCUnixTimeInSeconds();
+    if (vrcUtc > 947182440u)
+    {
+        uint elapsed = vrcUtc - 947182440u;
+        return (float)(elapsed / 86400u) + (float)(elapsed % 86400u) / 86400.0;
+    }
+    return _CloudSkyLiteEditorUtcDays;
+}
+
+float3 CS25DResolveMoonDirection(float3 sunDir, float sunTiltDeg, float sunAzDeg)
+{
+    if (_AutoOppositeMoon > 1.5)
+    {
+        const float synodicMonth = 29.530588853;
+        float cycle = frac(CS25DLunarDaysSinceRef() / synodicMonth);
+        if (cycle < 0.0) cycle += 1.0;
+        float elong = cycle * (2.0 * CS25D_PI);
+
+        float tiltRad = radians(clamp(sunTiltDeg, 0.0, 75.0));
+        float azRad = radians(sunAzDeg);
+        float sA, cA;
+        sincos(azRad, sA, cA);
+        float3 localN = float3(0.0, sin(tiltRad), cos(tiltRad));
+        float3 orbitN = float3(localN.x * cA - localN.z * sA, localN.y, localN.x * sA + localN.z * cA);
+        float3 orthoSun = cross(orbitN, sunDir);
+        if (dot(orthoSun, orthoSun) < 1e-6)
+            orthoSun = cross(float3(0.0, 0.0, 1.0), sunDir);
+        orthoSun = normalize(orthoSun);
+        orbitN = normalize(cross(sunDir, orthoSun));
+
+        float sE, cE;
+        sincos(elong, sE, cE);
+        // Move eastward along the solar orbital plane by elongation, plus ~5.14 deg lunar inclination.
+        float3 moon = cE * sunDir - sE * orthoSun + 0.089 * sin(elong * 1.07 + 0.4) * orbitN;
+        return normalize(moon);
+    }
     if (_AutoOppositeMoon > 0.5)
     {
         // Natural slight orbital inclination so the moon isn't locked strictly in Earth's eclipse shadow
@@ -139,8 +183,8 @@ float3 CS25DMoonDisk(float3 direction, float3 moonDir, float3 sunDir, float heig
     float3 localN = normalize(float3(tanN, nearN));
     float3 worldN = localN.x * right + localN.y * up - localN.z * moonDir;
 
-    // Slight phase offset so auto-opposite moon shows gentle 3D lunar relief instead of flat disc
-    float3 surfaceSun = normalize(sunDir + float3(0.18, 0.06, -0.14));
+    // In RealTimeLunarPhase mode, use the exact physical sun direction; in OppositeSun mode, keep a subtle offset for 3D relief
+    float3 surfaceSun = (_AutoOppositeMoon > 1.5) ? sunDir : normalize(sunDir + float3(0.18, 0.06, -0.14));
     float phaseAngle = acos(clamp(dot(-moonDir, surfaceSun), -1.0, 1.0));
     float refl = CS25DMoonReflectance(dot(worldN, surfaceSun), dot(worldN, -direction), phaseAngle);
 
@@ -152,6 +196,7 @@ float3 CS25DMoonDisk(float3 direction, float3 moonDir, float3 sunDir, float heig
                        0.5 + asin(clamp(rXY.y, -1.0, 1.0)) / CS25D_PI);
     float moonMip = clamp(log2(max(edgeW * 256.0, 1.0)), 0.0, 6.0);
     float3 albedo = CS25D_SAMPLE_CLAMP(_MoonAlbedoTex, saturate(uv), moonMip).rgb;
+    albedo = pow(max(albedo, 1e-4), 1.35);
 
     float horizonMask = smoothstep(-0.015, 0.015, direction.y);
     return albedo * refl * disk * horizonMask * max(_MoonDiskIntensity, 0.0) * _MoonColor.rgb

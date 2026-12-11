@@ -1065,19 +1065,44 @@ namespace CloudSkyLite.Editor
                 float tilt = mat.HasProperty("_SunLatitudeTilt") ? mat.GetFloat("_SunLatitudeTilt") : 28f;
                 float az = mat.HasProperty("_SunAzimuthOffset") ? mat.GetFloat("_SunAzimuthOffset") : 0f;
                 bool moonOn = mat.HasProperty("_MoonEnabled") && mat.GetFloat("_MoonEnabled") > 0.5f;
-                bool autoOpp = !mat.HasProperty("_AutoOppositeMoon") || mat.GetFloat("_AutoOppositeMoon") > 0.5f;
+                int moonMode = mat.HasProperty("_AutoOppositeMoon") ? Mathf.RoundToInt(mat.GetFloat("_AutoOppositeMoon")) : 1;
                 Vector3 manualMoon = mat.HasProperty("_MoonDirection") ? (Vector3)mat.GetVector("_MoonDirection") : Vector3.up;
+                float moonCycle = (CloudSkyLiteRealSky.ResolveMaterialLunarDays(mat) / (float)CloudSkyLiteRealSky.SynodicMonthDays) % 1f;
+                if (moonCycle < 0f) moonCycle += 1f;
+                float moonElong = moonCycle * Mathf.PI * 2f;
 
                 const int samples = 49;
                 Vector3[] sunPts = new Vector3[samples];
                 Vector3[] moonPts = new Vector3[samples];
+                float tiltRad = Mathf.Deg2Rad * Mathf.Clamp(tilt, 0f, 75f);
+                float azRad = Mathf.Deg2Rad * az;
+                Vector3 localN = new Vector3(0f, Mathf.Sin(tiltRad), Mathf.Cos(tiltRad));
+                Vector3 baseOrbitN = new Vector3(
+                    localN.x * Mathf.Cos(azRad) - localN.z * Mathf.Sin(azRad),
+                    localN.y,
+                    localN.x * Mathf.Sin(azRad) + localN.z * Mathf.Cos(azRad));
                 for (int i = 0; i < samples; i++)
                 {
                     float h = (i / (float)(samples - 1)) * 24f;
                     Vector3 sDir = CloudSkyLiteBaker.EvaluateSunDirectionFromClock(h, tilt, az);
-                    Vector3 mDir = autoOpp
-                        ? (-sDir + new Vector3(0.08f, 0.14f, -0.06f)).normalized
-                        : manualMoon.normalized;
+                    Vector3 mDir;
+                    if (moonMode >= 2)
+                    {
+                        Vector3 ortho = Vector3.Cross(baseOrbitN, sDir);
+                        if (ortho.sqrMagnitude < 1e-6f) ortho = Vector3.Cross(Vector3.forward, sDir);
+                        ortho.Normalize();
+                        Vector3 orbN = Vector3.Cross(sDir, ortho).normalized;
+                        mDir = (Mathf.Cos(moonElong) * sDir - Mathf.Sin(moonElong) * ortho
+                            + 0.089f * Mathf.Sin(moonElong * 1.07f + 0.4f) * orbN).normalized;
+                    }
+                    else if (moonMode == 1)
+                    {
+                        mDir = (-sDir + new Vector3(0.08f, 0.14f, -0.06f)).normalized;
+                    }
+                    else
+                    {
+                        mDir = manualMoon.normalized;
+                    }
                     float sDeg = Mathf.Asin(Mathf.Clamp(sDir.y, -1f, 1f)) * Mathf.Rad2Deg;
                     float mDeg = Mathf.Asin(Mathf.Clamp(mDir.y, -1f, 1f)) * Mathf.Rad2Deg;
                     float px = Mathf.Lerp(plot.x, plot.xMax, i / (float)(samples - 1));

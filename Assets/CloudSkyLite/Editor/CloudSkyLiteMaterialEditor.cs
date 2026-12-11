@@ -144,6 +144,26 @@ namespace CloudSkyLite.Editor
                 CloudSkyLiteGuiStyle.AccentNight, ref foldCelestial))
             {
                 DrawProp(materialEditor, properties, "_MoonEnabled", CloudSkyLiteLoc.Tr("启用月亮", "月を表示", "Enable Moon"));
+                DrawProp(materialEditor, properties, "_AutoOppositeMoon", CloudSkyLiteLoc.Tr("月亮轨道与月相模式", "月の軌道・月相モード", "Moon Orbit & Phase Mode"));
+                var moonMat = materialEditor.target as Material;
+                if (moonMat != null && moonMat.HasProperty("_AutoOppositeMoon") && moonMat.GetFloat("_AutoOppositeMoon") > 1.5f)
+                {
+                    float liveDays = CloudSkyLiteRealSky.SyncEditorUtcDays();
+                    bool ovr = moonMat.HasProperty("_MoonUseOverrideDate") && moonMat.GetFloat("_MoonUseOverrideDate") > 0.5f;
+                    float shownDays = ovr && moonMat.HasProperty("_MoonOverrideDays") ? moonMat.GetFloat("_MoonOverrideDays") : liveDays;
+                    EditorGUILayout.HelpBox(CloudSkyLiteRealSky.FormatLunarPhaseSummary(shownDays), MessageType.None);
+                    DrawProp(materialEditor, properties, "_MoonUseOverrideDate", CloudSkyLiteLoc.Tr("调试指定日期", "デバッグ日付指定", "Override Lunar Date (Debug)"));
+                    if (ovr && moonMat.HasProperty("_MoonOverrideDate"))
+                    {
+                        EditorGUI.BeginChangeCheck();
+                        DrawProp(materialEditor, properties, "_MoonOverrideDate", CloudSkyLiteLoc.Tr("指定日期 (年/月/日/时)", "指定日時 (年/月/日/時)", "Debug Date (Y/M/D/H)"));
+                        if (EditorGUI.EndChangeCheck())
+                        {
+                            moonMat.SetFloat("_MoonOverrideDays", CloudSkyLiteRealSky.ComputeOverrideDays(moonMat.GetVector("_MoonOverrideDate")));
+                            EditorUtility.SetDirty(moonMat);
+                        }
+                    }
+                }
                 DrawProp(materialEditor, properties, "_MoonIntensity", CloudSkyLiteLoc.Tr("月光夜空强度", "月光の夜空照明", "Moon Sky Intensity"));
                 DrawProp(materialEditor, properties, "_LunarCoronaStrength", CloudSkyLiteLoc.Tr("月华彩环强度", "月光冠の強度", "Lunar Corona Glow"));
                 DrawProp(materialEditor, properties, "_StarsEnabled", CloudSkyLiteLoc.Tr("启用星空", "星空を表示", "Enable Stars"));

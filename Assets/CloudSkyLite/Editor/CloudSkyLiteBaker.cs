@@ -1424,7 +1424,8 @@ namespace CloudSkyLite.Editor
         {
             if (mat.GetTexture("_MoonAlbedoTex") == null)
             {
-                Texture2D moon = FindFirstTexture("Assets/CloudSky/Textures/Celestial", "moon");
+                Texture2D moon = AssetDatabase.LoadAssetAtPath<Texture2D>(CloudSkyLiteRealSky.MoonAlbedoPath)
+                              ?? FindFirstTexture("Assets/CloudSky/Textures/Celestial", "moon");
                 if (moon != null) mat.SetTexture("_MoonAlbedoTex", moon);
             }
             if (mat.GetTexture("_ObservedGalaxyTex") == null)

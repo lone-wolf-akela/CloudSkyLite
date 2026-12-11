@@ -92,7 +92,10 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
 
         [Header(Moon And Night Sky)]
         [ToggleUI] _MoonEnabled ("Enable Moon", Float) = 1
-        [ToggleUI] _AutoOppositeMoon ("Auto-Orbit Moon Opposite Sun", Float) = 1
+        [Enum(ManualDirection,0,OppositeSun,1,RealTimeLunarPhase,2)] _AutoOppositeMoon ("Moon Orbit & Phase Mode", Float) = 1
+        [ToggleUI] _MoonUseOverrideDate ("Override Lunar Date (Debug)", Float) = 0
+        _MoonOverrideDate ("Debug Date (YYYY MM DD HH)", Vector) = (2026, 12, 11, 22)
+        [HideInInspector] _MoonOverrideDays ("Debug Days Since Ref New Moon", Float) = 9836.0
         [NoScaleOffset] _MoonAlbedoTex ("Moon Albedo (Optional)", 2D) = "white" {}
         _MoonDirection ("Manual Moon Direction", Vector) = (-0.45, 0.50, -0.74, 0)
         [HDR] _MoonColor ("Moon Color", Color) = (0.86, 0.92, 1.0, 1)
@@ -270,7 +273,7 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                 o.direction = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz);
 
                 float3 sunDir = CS25DResolveSunDirection();
-                float3 moonDir = CS25DResolveMoonDirection(sunDir);
+                float3 moonDir = CS25DResolveMoonDirection(sunDir, _SunLatitudeTilt, _SunAzimuthOffset);
                 o.sunDir = sunDir;
                 o.moonDir = moonDir;
 
@@ -300,7 +303,8 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                 {
                     // Delay lunar ambient takeover until after Civil-Twilight Blue Hour (-4.3 deg -> -7.8 deg)
                     float moonNightGate = 1.0 - smoothstep(-0.135, -0.075, sunDir.y);
-                    float3 moonEnergy = _MoonColor.rgb * max(_MoonIntensity, 0.0) * moonNightGate;
+                    float moonPhaseIllum = (_AutoOppositeMoon > 1.5) ? saturate(0.5 - 0.5 * dot(moonDir, sunDir)) : 1.0;
+                    float3 moonEnergy = _MoonColor.rgb * max(_MoonIntensity, 0.0) * (moonNightGate * moonPhaseIllum);
                     if (any(moonEnergy > 0.0))
                     {
                         float3 mHoriz, antiMHoriz;
@@ -359,7 +363,8 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                 if (_MoonEnabled > 0.5)
                 {
                     float moonNightGate = 1.0 - smoothstep(-0.135, -0.075, sunDir.y);
-                    moonColor = _MoonColor.rgb * max(_MoonIntensity, 0.0) * moonNightGate;
+                    float moonPhaseIllum = (_AutoOppositeMoon > 1.5) ? saturate(0.5 - 0.5 * dot(moonDir, sunDir)) : 1.0;
+                    moonColor = _MoonColor.rgb * max(_MoonIntensity, 0.0) * (moonNightGate * moonPhaseIllum);
                     if (any(moonColor > 0.0) && moonDir.y > -0.05)
                     {
                         sky += CS25DEvaluateLunarNightSky(direction, moonDir, heightKm) * moonColor;

@@ -1199,7 +1199,8 @@ namespace CloudSkyLite.Editor
             DrawToggleProp("_MoonEnabled", CloudSkyLiteLoc.Tr("开启物理月面", "月を表示", "Enable Moon"), false);
             if (targetMaterial.GetFloat("_MoonEnabled") > 0.5f)
             {
-                DrawToggleProp("_AutoOppositeMoon", CloudSkyLiteLoc.Tr("月亮自动与太阳对轨升降", "太陽と反対軌道で自動昇降", "Auto-Orbit Opposite Sun"), false);
+                DrawMoonModeAndPhaseProps();
+                DrawFloatProp("_MoonDiskIntensity", CloudSkyLiteLoc.Tr("月面亮度（过高会过曝发白）", "月面の明るさ", "Moon Disk Brightness"), 0.2f, 12f, 2.2f);
                 DrawFloatProp("_MoonAngularRadius", CloudSkyLiteLoc.Tr("月亮视半径 (°)", "月の視半径 (°)", "Moon Radius (deg)"), 0.2f, 3.0f, 0.65f);
                 DrawFloatProp("_MoonIntensity", CloudSkyLiteLoc.Tr("月光夜空照明强度", "月光の夜空照明", "Moon Sky Illumination"), 0f, 0.5f, 0.068f);
                 DrawFloatProp("_LunarCoronaStrength", CloudSkyLiteLoc.Tr("薄云月华彩环强度", "月光冠 (コロナ) 強度", "Lunar Corona Glow"), 0f, 2f, 0.65f);
@@ -1270,6 +1271,96 @@ namespace CloudSkyLite.Editor
                 case CloudSkyLiteLanguage.EnUS: return en;
                 default: return zh;
             }
+        }
+
+        private void DrawMoonModeAndPhaseProps()
+        {
+            if (!targetMaterial.HasProperty("_AutoOppositeMoon"))
+                return;
+            int mode = Mathf.Clamp(Mathf.RoundToInt(targetMaterial.GetFloat("_AutoOppositeMoon")), 0, 2);
+            string[] labels = LocalizedChoices(
+                new[] { "手动固定方向 (有月相但位置固定)", "与太阳对轨升降 (始终满月)", "现实时间实时月相 (VRCTime)" },
+                new[] { "手動固定方向 (月相あり・位置固定)", "太陽と反対軌道 (常に満月)", "現実時間リアルタイム月相 (VRCTime)" },
+                new[] { "Manual Fixed Direction", "Opposite Sun (Always Full Moon)", "Real-Time Lunar Phase (VRCTime)" });
+            EditorGUI.BeginChangeCheck();
+            int next = EditorGUILayout.Popup(
+                CloudSkyLiteLoc.Tr("月亮轨道与月相模式", "月の軌道・月相モード", "Moon Orbit & Phase Mode"),
+                mode, labels);
+            if (EditorGUI.EndChangeCheck())
+            {
+                Undo.RecordObject(targetMaterial, "Change Moon Mode");
+                targetMaterial.SetFloat("_AutoOppositeMoon", next);
+                EditorUtility.SetDirty(targetMaterial);
+                SceneView.RepaintAll();
+            }
+
+            if (next != 2)
+                return;
+
+            float liveDays = CloudSkyLiteRealSky.SyncEditorUtcDays();
+            bool useOverride = targetMaterial.HasProperty("_MoonUseOverrideDate") && targetMaterial.GetFloat("_MoonUseOverrideDate") > 0.5f;
+            float shownDays = useOverride && targetMaterial.HasProperty("_MoonOverrideDays")
+                ? targetMaterial.GetFloat("_MoonOverrideDays")
+                : liveDays;
+
+            EditorGUILayout.HelpBox(
+                CloudSkyLiteLoc.Tr("当前月相: ", "現在の月相: ", "Current Phase: ")
+                + CloudSkyLiteRealSky.FormatLunarPhaseSummary(shownDays)
+                + (useOverride ? CloudSkyLiteLoc.Tr(" (调试指定日期)", " (デバッグ指定日時)", " (Debug Date Override)") : " (UTC Live)"),
+                MessageType.None);
+
+            DrawToggleProp("_MoonUseOverrideDate",
+                CloudSkyLiteLoc.Tr("启用调试指定日期（强制月相）", "デバッグ用日付指定を有効化", "Override Lunar Date (Debug)"), false);
+
+            if (targetMaterial.HasProperty("_MoonUseOverrideDate") && targetMaterial.GetFloat("_MoonUseOverrideDate") > 0.5f
+                && targetMaterial.HasProperty("_MoonOverrideDate"))
+            {
+                Vector4 d = targetMaterial.GetVector("_MoonOverrideDate");
+                if (d.x < 1900f) d = new Vector4(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour);
+                EditorGUI.BeginChangeCheck();
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUILayout.PrefixLabel(CloudSkyLiteLoc.Tr("指定日期 (年/月/日/时)", "指定日時 (年/月/日/時)", "Date (Y/M/D/H)"));
+                    int y = EditorGUILayout.IntField(Mathf.RoundToInt(d.x), GUILayout.Width(48f));
+                    int m = EditorGUILayout.IntField(Mathf.RoundToInt(d.y), GUILayout.Width(30f));
+                    int day = EditorGUILayout.IntField(Mathf.RoundToInt(d.z), GUILayout.Width(30f));
+                    float hr = EditorGUILayout.FloatField(d.w, GUILayout.Width(40f));
+                    d = new Vector4(y, m, day, hr);
+                }
+                if (EditorGUI.EndChangeCheck())
+                {
+                    Undo.RecordObject(targetMaterial, "Set Lunar Debug Date");
+                    targetMaterial.SetVector("_MoonOverrideDate", d);
+                    targetMaterial.SetFloat("_MoonOverrideDays", CloudSkyLiteRealSky.ComputeOverrideDays(d));
+                    EditorUtility.SetDirty(targetMaterial);
+                    SceneView.RepaintAll();
+                }
+
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button(CloudSkyLiteLoc.Tr("新月", "新月", "New"), GUILayout.Height(19f)))
+                        ApplyLunarDebugOffset(0f);
+                    if (GUILayout.Button(CloudSkyLiteLoc.Tr("上弦月", "上弦", "1st Qtr"), GUILayout.Height(19f)))
+                        ApplyLunarDebugOffset(7.38f);
+                    if (GUILayout.Button(CloudSkyLiteLoc.Tr("满月", "満月", "Full"), GUILayout.Height(19f)))
+                        ApplyLunarDebugOffset(14.77f);
+                    if (GUILayout.Button(CloudSkyLiteLoc.Tr("下弦月", "下弦", "3rd Qtr"), GUILayout.Height(19f)))
+                        ApplyLunarDebugOffset(22.15f);
+                }
+            }
+        }
+
+        private void ApplyLunarDebugOffset(float targetAgeDays)
+        {
+            DateTime targetLocal = CloudSkyLiteRealSky.RefNewMoonUtc.AddDays(
+                Math.Floor((DateTime.UtcNow - CloudSkyLiteRealSky.RefNewMoonUtc).TotalDays / CloudSkyLiteRealSky.SynodicMonthDays)
+                * CloudSkyLiteRealSky.SynodicMonthDays + targetAgeDays).ToLocalTime();
+            Vector4 d = new Vector4(targetLocal.Year, targetLocal.Month, targetLocal.Day, targetLocal.Hour + targetLocal.Minute / 60f);
+            Undo.RecordObject(targetMaterial, "Set Lunar Phase Preset");
+            targetMaterial.SetVector("_MoonOverrideDate", d);
+            targetMaterial.SetFloat("_MoonOverrideDays", CloudSkyLiteRealSky.ComputeOverrideDays(d));
+            EditorUtility.SetDirty(targetMaterial);
+            SceneView.RepaintAll();
         }
 
         private void DrawStarSourceProp()

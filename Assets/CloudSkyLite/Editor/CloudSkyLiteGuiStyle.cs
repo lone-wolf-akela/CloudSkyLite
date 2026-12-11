@@ -984,6 +984,8 @@ namespace CloudSkyLite.Editor
         // =====================================================================
         // 24h 日月仰角轨迹交互曲线图（支持直接鼠标横拖曲线预览日出/晚霞/蓝调/星夜！）
         // =====================================================================
+        private static readonly List<Vector2> s_lockCompatibleSpans = new List<Vector2>();
+
         public static bool DrawCelestialElevationGraph(Material mat, float currentHours, out float nextHours)
         {
             EnsureStyles();
@@ -1032,6 +1034,27 @@ namespace CloudSkyLite.Editor
                     new Color(0.18f, 0.42f, 0.88f, 0.22f));
                 EditorGUI.DrawRect(new Rect(plot.x, yZero, plot.width, 1f),
                     new Color(0.55f, 0.62f, 0.72f, 0.35f));
+
+                // 锁定模式：用底色标出"能把当前平行光方向当作该时刻太阳"的时间区间
+                Vector3 lockedSunDir;
+                if (CloudSkyLiteBaker.IsSceneSunDirectionLocked(mat)
+                    && CloudSkyLiteBaker.TryGetSceneSunDirection(out lockedSunDir))
+                {
+                    CloudSkyLiteBaker.GetCompatibleHourSpans(lockedSunDir, s_lockCompatibleSpans);
+                    Color bandFill = new Color(0.30f, 0.86f, 0.55f, 0.10f);
+                    Color bandEdge = new Color(0.38f, 0.94f, 0.62f, 0.34f);
+                    for (int i = 0; i < s_lockCompatibleSpans.Count; i++)
+                    {
+                        Vector2 span = s_lockCompatibleSpans[i];
+                        float x0 = Mathf.Lerp(plot.x, plot.xMax, Mathf.Clamp01(span.x / 24f));
+                        float x1 = Mathf.Lerp(plot.x, plot.xMax, Mathf.Clamp01(span.y / 24f));
+                        if (x1 - x0 < 1f)
+                            continue;
+                        EditorGUI.DrawRect(new Rect(x0, plot.y, x1 - x0, plot.height), bandFill);
+                        EditorGUI.DrawRect(new Rect(x0, plot.y, 1f, plot.height), bandEdge);
+                        EditorGUI.DrawRect(new Rect(x1 - 1f, plot.y, 1f, plot.height), bandEdge);
+                    }
+                }
 
                 GUI.Label(new Rect(rect.x + 4f, MapY(65f) - 7f, 24f, 14f), "+65°", s_presetCardSub);
                 GUI.Label(new Rect(rect.x + 6f, yZero - 7f, 22f, 14f), " 0°", s_presetCardSub);

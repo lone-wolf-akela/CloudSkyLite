@@ -858,17 +858,246 @@ namespace CloudSkyLite.Editor
             return new Vector3(localSun.x * cA - localSun.z * sA, localSun.y, localSun.x * sA + localSun.z * cA).normalized;
         }
 
+        public const float SunOrbitTiltMaxDeg = 75f;
+
+        // 锁定标记是纯编辑期的临时状态：按材质 GUID 存在 EditorPrefs 里，
+        // 不进 shader 也不进 .mat。拟合出的轨道倾角/方位角才是真正要留在材质里的结果。
+        private const string LockPrefsPrefix = "CloudSkyLite.LockSunDirection.";
+
+        // 锁定模式下"该时刻无法对齐"的警告去重（拖动时间条时不能每帧刷一条）
+        private static string s_lastLockWarningKey;
+        private static string s_lastLockWarning;
+
+        private static string LockPrefsKey(Material mat)
+        {
+            string path = AssetDatabase.GetAssetPath(mat);
+            if (!string.IsNullOrEmpty(path))
+            {
+                string guid = AssetDatabase.AssetPathToGUID(path);
+                if (!string.IsNullOrEmpty(guid))
+                    return LockPrefsPrefix + guid;
+            }
+            return LockPrefsPrefix + "instance" + mat.GetInstanceID();
+        }
+
+        /// <summary>是否处于"锁定平行光方向"的编辑器对齐模式。</summary>
+        public static bool IsSceneSunDirectionLocked(Material skyMat)
+        {
+            return skyMat != null && EditorPrefs.GetBool(LockPrefsKey(skyMat), false);
+        }
+
+        public static void SetSceneSunDirectionLocked(Material skyMat, bool locked)
+        {
+            if (skyMat == null)
+                return;
+            EditorPrefs.SetBool(LockPrefsKey(skyMat), locked);
+        }
+
+        /// <summary>取场景主平行光的太阳方向（由地面指向太阳）。</summary>
+        public static bool TryGetSceneSunDirection(out Vector3 sunDirection)
+        {
+            sunDirection = Vector3.up;
+            Light sun = FindPrimaryDirectionalLight();
+            if (sun == null || sun.transform == null)
+                return false;
+            sunDirection = (-sun.transform.forward).normalized;
+            return true;
+        }
+
+        /// <summary>
+        /// 反解太阳轨道参数：让 hour 时刻的太阳正好落在 sunDirection 上。
+        /// 仰角只由轨道倾角决定、方位只由方位旋转决定，所以是闭式解，无需迭代。
+        /// </summary>
+        public static bool TrySolveSunOrbitForDirection(
+            float hour, Vector3 sunDirection, out float tiltDeg, out float azimuthOffsetDeg)
+        {
+            tiltDeg = 28f;
+            azimuthOffsetDeg = 0f;
+            if (sunDirection.sqrMagnitude < 1e-8f)
+                return false;
+
+            Vector3 d = sunDirection.normalized;
+            float theta = (hour - 6f) * (Mathf.PI / 12f);
+            float sinTheta = Mathf.Sin(theta);
+            float cosTiltMin = Mathf.Cos(SunOrbitTiltMaxDeg * Mathf.Deg2Rad);
+            float phiTarget = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg;
+
+            if (Mathf.Abs(sinTheta) <= 1e-4f)
+            {
+                // 正好卡在日出 / 日落节点：此时倾角不参与方向，只要求太阳高度≈0
+                if (Mathf.Abs(d.y) > 2e-3f)
+                    return false;
+                float signX = Mathf.Cos(theta) >= 0f ? 1f : -1f;
+                float phiLocalNode = Mathf.Atan2(signX, 0f) * Mathf.Rad2Deg;
+                azimuthOffsetDeg = Mathf.Repeat(phiLocalNode - phiTarget, 360f);
+                return true;
+            }
+
+            float cosTilt = d.y / sinTheta;
+            if (cosTilt > 1f + 1e-4f || cosTilt < cosTiltMin - 1e-4f)
+                return false;
+
+            float tiltRad = Mathf.Acos(Mathf.Clamp(cosTilt, cosTiltMin, 1f));
+            Vector3 local = new Vector3(
+                Mathf.Cos(theta),
+                Mathf.Sin(theta) * Mathf.Cos(tiltRad),
+                -Mathf.Sin(theta) * Mathf.Sin(tiltRad));
+            float phiLocal = Mathf.Atan2(local.x, local.z) * Mathf.Rad2Deg;
+
+            tiltDeg = tiltRad * Mathf.Rad2Deg;
+            azimuthOffsetDeg = Mathf.Repeat(phiLocal - phiTarget, 360f);
+            return true;
+        }
+
+        public static bool IsHourCompatibleWithSunDirection(float hour, Vector3 sunDirection)
+        {
+            float tilt, az;
+            return TrySolveSunOrbitForDirection(hour, sunDirection, out tilt, out az);
+        }
+
+        /// <summary>
+        /// 扫描 0..24h，给出能对上该太阳方向的时刻区间（单位：小时），用于轨迹图底色与警告文案。
+        /// </summary>
+        public static void GetCompatibleHourSpans(Vector3 sunDirection, List<Vector2> spans)
+        {
+            if (spans == null)
+                return;
+            spans.Clear();
+
+            const int steps = 720; // 2 分钟分辨率
+            const float stepHours = 24f / steps;
+            bool[] ok = new bool[steps];
+            for (int i = 0; i < steps; i++)
+                ok[i] = IsHourCompatibleWithSunDirection((i + 0.5f) * stepHours, sunDirection);
+
+            int start = -1;
+            for (int i = 0; i < steps; i++)
+            {
+                if (ok[i])
+                {
+                    if (start < 0)
+                        start = i;
+                }
+                else if (start >= 0)
+                {
+                    spans.Add(new Vector2(start * stepHours, i * stepHours));
+                    start = -1;
+                }
+            }
+            if (start >= 0)
+                spans.Add(new Vector2(start * stepHours, steps * stepHours));
+        }
+
+        public static string FormatHour(float hour)
+        {
+            float h = Mathf.Repeat(hour, 24f);
+            int hh = Mathf.FloorToInt(h + 1e-4f);
+            int mm = Mathf.FloorToInt((h - hh) * 60f + 0.5f);
+            if (mm >= 60)
+            {
+                mm -= 60;
+                hh = (hh + 1) % 24;
+            }
+            return hh.ToString("00") + ":" + mm.ToString("00");
+        }
+
+        /// <summary>锁定模式下无法对齐时的完整提示（含可用时刻区间）。</summary>
+        public static string BuildLockedSunWarning(float hour, Vector3 sunDirection, bool hasLight)
+        {
+            if (!hasLight)
+                return CloudSkyLiteLoc.Tr(
+                    "场景中没有可用的平行光 (Directional Light)，无法锁定太阳方向。",
+                    "シーンに平行光源 (Directional Light) がないため、太陽方向を固定できません。",
+                    "No Directional Light in the scene, so the sun direction cannot be locked.");
+
+            float elevation = Mathf.Asin(Mathf.Clamp(sunDirection.y, -1f, 1f)) * Mathf.Rad2Deg;
+            string head = CloudSkyLiteLoc.Tr(
+                "当前时刻 " + FormatHour(hour) + " 无法对上平行光方向（该方向太阳高度 " + elevation.ToString("F1") + "°）。",
+                "時刻 " + FormatHour(hour) + " は太陽ライト方向（高度 " + elevation.ToString("F1") + "°）に対応できません。",
+                "Time " + FormatHour(hour) + " cannot match the sun light direction (elevation " + elevation.ToString("F1") + "°).");
+
+            List<Vector2> spans = new List<Vector2>();
+            GetCompatibleHourSpans(sunDirection, spans);
+            if (spans.Count == 0)
+            {
+                return head + CloudSkyLiteLoc.Tr(
+                    "该方向在内置轨道上任何时刻都无法复现，请重新摆放平行光。",
+                    " この方向はどの時刻でも再現できません。太陽ライトを置き直してください。",
+                    " This direction cannot be reproduced at any hour; please re-place the light.");
+            }
+
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(head);
+            sb.Append(CloudSkyLiteLoc.Tr(" 可用时刻：", " 使用可能な時刻: ", " Usable hours: "));
+            for (int i = 0; i < spans.Count; i++)
+            {
+                if (i > 0)
+                    sb.Append(" / ");
+                sb.Append(FormatHour(spans[i].x)).Append("–").Append(FormatHour(spans[i].y));
+            }
+            return sb.ToString();
+        }
+
+        public static void ResetLockedSunWarning()
+        {
+            s_lastLockWarningKey = null;
+            s_lastLockWarning = null;
+        }
+
+        private static void WarnLockedHourOnce(float hour, Vector3 sunDirection, bool hasLight)
+        {
+            string key = Mathf.RoundToInt(hour * 60f) + "|" + sunDirection.ToString("F3") + "|" + hasLight;
+            if (key == s_lastLockWarningKey)
+                return;
+            s_lastLockWarningKey = key;
+
+            string msg = BuildLockedSunWarning(hour, sunDirection, hasLight);
+            if (msg == s_lastLockWarning)
+                return;
+            s_lastLockWarning = msg;
+            Debug.LogWarning("[CloudSkyLite] " + msg);
+        }
+
         public static void SyncSceneLightingForTime(Material skyMat, float hour)
         {
             if (skyMat == null)
                 return;
-            float tilt = skyMat.HasProperty("_SunLatitudeTilt") ? skyMat.GetFloat("_SunLatitudeTilt") : 28f;
-            float az = skyMat.HasProperty("_SunAzimuthOffset") ? skyMat.GetFloat("_SunAzimuthOffset") : 0f;
-            Vector3 sunDir = EvaluateSunDirectionFromClock(hour, tilt, az);
-            skyMat.SetFloat("_TimeOfDay", hour);
-            skyMat.SetVector("_SunDirection", sunDir);
 
-            Light sunLight = RenderSettings.sun;
+            hour = Mathf.Repeat(hour, 24f);
+            skyMat.SetFloat("_TimeOfDay", hour);
+
+            bool locked = IsSceneSunDirectionLocked(skyMat);
+            Light sunLight = FindPrimaryDirectionalLight();
+            Vector3 sunDir;
+
+            if (locked)
+            {
+                // 对齐模式：绝不写入平行光朝向；改为反解轨道参数，让太阳贴合现有的灯方向。
+                if (sunLight == null || !TryGetSceneSunDirection(out sunDir))
+                {
+                    WarnLockedHourOnce(hour, Vector3.up, false);
+                    return;
+                }
+
+                float solvedTilt, solvedAz;
+                if (!TrySolveSunOrbitForDirection(hour, sunDir, out solvedTilt, out solvedAz))
+                {
+                    WarnLockedHourOnce(hour, sunDir, true);
+                    return;
+                }
+
+                ResetLockedSunWarning();
+                skyMat.SetFloat("_SunLatitudeTilt", solvedTilt);
+                skyMat.SetFloat("_SunAzimuthOffset", solvedAz);
+                skyMat.SetVector("_SunDirection", sunDir);
+            }
+            else
+            {
+                float tilt = skyMat.HasProperty("_SunLatitudeTilt") ? skyMat.GetFloat("_SunLatitudeTilt") : 28f;
+                float az = skyMat.HasProperty("_SunAzimuthOffset") ? skyMat.GetFloat("_SunAzimuthOffset") : 0f;
+                sunDir = EvaluateSunDirectionFromClock(hour, tilt, az);
+                skyMat.SetVector("_SunDirection", sunDir);
+            }
+
             if (sunLight == null)
             {
                 Light[] lights = Object.FindObjectsOfType<Light>();
@@ -890,7 +1119,9 @@ namespace CloudSkyLite.Editor
 
             if (sunLight != null)
             {
-                sunLight.transform.rotation = Quaternion.LookRotation(-sunDir);
+                // 锁定对齐模式下方向归用户所有，这里只同步强度与光色
+                if (!locked)
+                    sunLight.transform.rotation = Quaternion.LookRotation(-sunDir);
                 sunLight.color = Color.Lerp(new Color(1.0f, 0.50f, 0.25f), new Color(1.0f, 0.97f, 0.92f), warm);
                 sunLight.intensity = Mathf.Lerp(0.02f, 1.15f, day);
                 EditorUtility.SetDirty(sunLight);

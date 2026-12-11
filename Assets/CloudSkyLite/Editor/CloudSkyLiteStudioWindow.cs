@@ -926,6 +926,58 @@ namespace CloudSkyLite.Editor
                 SceneView.RepaintAll();
             }
 
+            bool sunLocked = CloudSkyLiteBaker.IsSceneSunDirectionLocked(targetMaterial);
+            bool nextSunLocked = EditorGUILayout.ToggleLeft(
+                new GUIContent(
+                    CloudSkyLiteLoc.Tr(
+                        "锁定平行光方向（时刻只重算太阳轨道）",
+                        "太陽ライト方向を固定（時刻は軌道のみ再計算）",
+                        "Lock Sun Direction (time re-fits orbit only)"),
+                    CloudSkyLiteLoc.Tr(
+                        "勾选后：面板上的时刻只用于重算太阳轨道的倾角与方位角，场景中 Directional Light 的朝向不会被改动。\n"
+                        + "若当前时刻无法对应该光向，会给出一条警告并列出可用时刻区间；轨迹图上的绿色区段即“能够锚定该方向的时刻”。\n"
+                        + "取消勾选后，拟合出的倾角/方位角会保留在材质里，时间滑杆恢复驱动太阳与平行光。",
+                        "チェック中：時刻は太陽軌道の傾斜角と方位角の再計算にのみ使われ、シーンの Directional Light の向きは変更されません。\n"
+                        + "その時刻で対応できない場合は警告と使用可能な時刻帯を表示します（グラフの緑区間）。\n"
+                        + "チェックを外すと、算出された傾斜角/方位角はマテリアルに残り、時刻スライダーが再び太陽とライトを動かします。",
+                        "While checked: the time only re-fits the orbit tilt and azimuth; the scene Directional Light orientation is never changed.\n"
+                        + "If the hour cannot match the light direction, a warning lists the usable hour ranges — the green band on the graph.\n"
+                        + "After unchecking, the fitted tilt/azimuth stay in the material and the time slider drives the sun and light again.")),
+                sunLocked);
+            if (nextSunLocked != sunLocked)
+            {
+                sunLocked = nextSunLocked;
+                solarPlaying = false;
+                CloudSkyLiteBaker.SetSceneSunDirectionLocked(targetMaterial, nextSunLocked);
+                CloudSkyLiteBaker.ResetLockedSunWarning();
+                // 立即重算一次：勾选时把轨道拟合到当前时刻；取消勾选时用留下来的轨道把灯放回原位（视觉无跳变）
+                CloudSkyLiteBaker.SyncSceneLightingForTime(targetMaterial, targetMaterial.GetFloat("_TimeOfDay"));
+                EditorUtility.SetDirty(targetMaterial);
+                SceneView.RepaintAll();
+            }
+
+            if (sunLocked)
+            {
+                float lockHour = targetMaterial.GetFloat("_TimeOfDay");
+                float lockTilt = targetMaterial.HasProperty("_SunLatitudeTilt") ? targetMaterial.GetFloat("_SunLatitudeTilt") : 28f;
+                float lockAz = targetMaterial.HasProperty("_SunAzimuthOffset") ? targetMaterial.GetFloat("_SunAzimuthOffset") : 0f;
+                EditorGUILayout.LabelField(
+                    CloudSkyLiteLoc.Tr(
+                        $"自动轨道：倾角 {lockTilt:F1}° · 方位 {lockAz:F1}°　绿区 = 可锚定时刻",
+                        $"自動軌道: 傾斜 {lockTilt:F1}° · 方位 {lockAz:F1}°　緑区間 = 固定可能な時刻",
+                        $"Auto orbit: tilt {lockTilt:F1}° · azimuth {lockAz:F1}°　green band = usable anchor hours"),
+                    EditorStyles.miniLabel);
+
+                Vector3 lockedDir;
+                bool hasLight = CloudSkyLiteBaker.TryGetSceneSunDirection(out lockedDir);
+                if (!hasLight || !CloudSkyLiteBaker.IsHourCompatibleWithSunDirection(lockHour, lockedDir))
+                {
+                    EditorGUILayout.HelpBox(
+                        CloudSkyLiteBaker.BuildLockedSunWarning(lockHour, lockedDir, hasLight),
+                        MessageType.Warning);
+                }
+            }
+
             if (solarPlaying)
                 previewHoursPerSecond = EditorGUILayout.Slider(CloudSkyLiteLoc.Tr("编辑器预览倍速 (时/秒)", "プレビュー速度 (時/秒)", "Preview Speed (hrs/s)"), previewHoursPerSecond, 0.1f, 6f);
 
@@ -937,11 +989,14 @@ namespace CloudSkyLite.Editor
 
             if (ExpertMode || HasSearch)
             {
-                EditorGUI.BeginChangeCheck();
-                DrawFloatProp("_SunLatitudeTilt", CloudSkyLiteLoc.Tr("太阳轨道纬度倾角 (°)", "太陽軌道傾斜角 (°)", "Orbit Tilt (deg)"), 0f, 75f, 28f);
-                DrawFloatProp("_SunAzimuthOffset", CloudSkyLiteLoc.Tr("日出日落方位旋转 (°)", "太陽方位オフセット (°)", "Orbit Azimuth (deg)"), 0f, 360f, 0f);
-                if (EditorGUI.EndChangeCheck())
-                    CloudSkyLiteBaker.SyncSceneLightingForTime(targetMaterial, targetMaterial.GetFloat("_TimeOfDay"));
+                using (new EditorGUI.DisabledScope(sunLocked))
+                {
+                    EditorGUI.BeginChangeCheck();
+                    DrawFloatProp("_SunLatitudeTilt", CloudSkyLiteLoc.Tr("太阳轨道纬度倾角 (°)", "太陽軌道傾斜角 (°)", "Orbit Tilt (deg)"), 0f, 75f, 28f);
+                    DrawFloatProp("_SunAzimuthOffset", CloudSkyLiteLoc.Tr("日出日落方位旋转 (°)", "太陽方位オフセット (°)", "Orbit Azimuth (deg)"), 0f, 360f, 0f);
+                    if (EditorGUI.EndChangeCheck())
+                        CloudSkyLiteBaker.SyncSceneLightingForTime(targetMaterial, targetMaterial.GetFloat("_TimeOfDay"));
+                }
                 DrawFloatProp("_SunAngularRadius", CloudSkyLiteLoc.Tr("太阳视半径 (°)", "太陽視半径 (°)", "Sun Radius (deg)"), 0.1f, 2.0f, 0.27f);
             }
 

@@ -29,12 +29,12 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _CloudCoverage: 3.8
+    - _CloudCoverage: 2.5
     - _CloudScale: 12000
     - _CloudTime: -1
     - _EvolutionSpeed: 0.65
     - _ShadowSoftness: 0.18
-    - _ShadowStrength: 0.56
+    - _ShadowStrength: 0.58
     - _ShadowTileScale: 1
     - _SunShadowFade: 1
     m_Colors:

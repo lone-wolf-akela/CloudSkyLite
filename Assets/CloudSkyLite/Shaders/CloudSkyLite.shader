@@ -11,6 +11,7 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
         _SunDirection ("Manual Sun Direction", Vector) = (0.45, 0.42, 0.78, 0)
         [HDR] _SunColor ("Sun Color", Color) = (1, 0.98, 0.94, 1)
         _SunIntensity ("Solar Intensity", Range(0, 40)) = 14
+        _SunDiskIntensity ("Sun Disk Brightness", Range(0, 100)) = 1
         _SunAngularRadius ("Sun Angular Radius (deg)", Range(0.1, 2.0)) = 0.27
 
         [Header(Physical Spectral Atmosphere)]
@@ -26,6 +27,7 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
         _Exposure ("Exposure", Range(0.1, 4)) = 0.78
         _TwilightAutoExposure ("Twilight Auto Exposure", Range(0, 1)) = 0.82
         _TwilightBlueClarity ("Twilight Blue Clarity", Range(0, 1)) = 0.55
+        _SkyClarity ("Daytime Sky Blue Clarity", Range(0, 1)) = 0.0
         [Toggle(_CLOUDSKY25D_TONEMAP)] _ToneMap ("Apply ACES Tone Mapping", Float) = 1
 
         [Header(Main Clouds 25D Scheme A)]
@@ -188,8 +190,10 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
             float4 _SunDirection;
             float4 _SunColor;
             float _SunIntensity;
+            float _SunDiskIntensity;
             float _SunAngularRadius;
             float _Exposure;
+            float _SkyClarity;
             float _AirglowIntensity;
             float4 _AirglowColor;
 
@@ -325,8 +329,20 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                 // 1. 24-Hour Physical Spectral Sky (2 x 2D lookups -> 0 raymarch steps!)
                 float3 sky = CS25DSampleSky24h(direction, sunDir, heightKm, _GroundColor.rgb) * sunColor;
 
+                // Daytime Sky Blue Clarity: strips muddy multiple-scattering R/G haze while keeping clouds pure white
+                if (_SkyClarity > 0.001)
+                {
+                    float dayMask = smoothstep(-0.02, 0.18, sunDir.y);
+                    float blueDom = saturate((sky.b - sky.r) / max(sky.b, 1e-4));
+                    float clarityAmt = _SkyClarity * dayMask * blueDom;
+                    sky = max(float3(
+                        sky.r * lerp(1.0, 0.42, clarityAmt),
+                        sky.g * lerp(1.0, 0.72, clarityAmt),
+                        sky.b * lerp(1.0, 1.12, clarityAmt)), 0.0);
+                }
+
                 // Physical Sun Disk (limb darkening + horizon flattening refraction)
-                float3 celestialDisks = CS25DEvaluatePhysicalSolarDisk(direction, sunDir, sunColor,
+                float3 celestialDisks = CS25DEvaluatePhysicalSolarDisk(direction, sunDir, sunColor * max(_SunDiskIntensity, 0.0),
                     _SunAngularRadius, heightKm, rayFootprint);
 
                 // Moon Sky & Physical Moon Disk

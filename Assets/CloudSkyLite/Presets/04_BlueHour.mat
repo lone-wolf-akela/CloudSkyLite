@@ -12,6 +12,7 @@ Material:
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords:
+  - _CLOUDSKY25D_AURORA
   - _CLOUDSKY25D_HIGH_CLOUDS
   - _CLOUDSKY25D_STARS
   - _CLOUDSKY25D_TONEMAP

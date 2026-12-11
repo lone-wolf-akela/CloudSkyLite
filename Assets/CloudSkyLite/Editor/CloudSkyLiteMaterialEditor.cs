@@ -92,9 +92,11 @@ namespace CloudSkyLite.Editor
                 DrawProp(materialEditor, properties, "_TimeOfDay", CloudSkyLiteLoc.Tr("时刻 (0..24h)", "時刻 (0..24h)", "Time Of Day (0..24h)"));
                 DrawProp(materialEditor, properties, "_SunColor", CloudSkyLiteLoc.Tr("太阳光色", "太陽カラー", "Sun Color"));
                 DrawProp(materialEditor, properties, "_SunIntensity", CloudSkyLiteLoc.Tr("太阳光强", "太陽強度", "Solar Intensity"));
+                DrawProp(materialEditor, properties, "_SunDiskIntensity", CloudSkyLiteLoc.Tr("太阳圆盘亮度", "太陽ディスク輝度", "Sun Disk Brightness"));
                 DrawProp(materialEditor, properties, "_Exposure", CloudSkyLiteLoc.Tr("基础曝光", "ベース露出", "Base Exposure"));
                 DrawProp(materialEditor, properties, "_TwilightAutoExposure", CloudSkyLiteLoc.Tr("晨昏自动曝光补偿", "薄明自動露出", "Twilight Auto Exposure"));
                 DrawProp(materialEditor, properties, "_TwilightBlueClarity", CloudSkyLiteLoc.Tr("蓝调时刻宝石蓝通透度", "ブルーアワー透明度", "Blue Hour Clarity"));
+                DrawProp(materialEditor, properties, "_SkyClarity", CloudSkyLiteLoc.Tr("日间晴空湛蓝通透度", "日中青空の澄み度", "Daytime Sky Blue Clarity"));
                 DrawProp(materialEditor, properties, "_ToneMap", CloudSkyLiteLoc.Tr("ACES 色调映射", "ACESトーンマップ", "ACES Tone Mapping"));
                 CloudSkyLiteGuiStyle.EndFoldoutCard();
             }

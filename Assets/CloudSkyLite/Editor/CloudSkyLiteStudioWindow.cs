@@ -986,6 +986,7 @@ namespace CloudSkyLite.Editor
 
             DrawColorProp("_SunColor", CloudSkyLiteLoc.Tr("太阳光色", "太陽カラー", "Sun Color"), new Color(1f, 0.98f, 0.94f, 1f), true);
             DrawFloatProp("_SunIntensity", CloudSkyLiteLoc.Tr("太阳光强", "太陽強度", "Solar Intensity"), 0f, 40f, 14f);
+            DrawFloatProp("_SunDiskIntensity", CloudSkyLiteLoc.Tr("太阳圆盘亮度", "太陽ディスク輝度", "Sun Disk Brightness"), 0f, 100f, 1f);
 
             if (ExpertMode || HasSearch)
             {
@@ -1021,14 +1022,15 @@ namespace CloudSkyLite.Editor
             DrawFloatProp("_Exposure", CloudSkyLiteLoc.Tr("基础曝光", "ベース露出", "Base Exposure"), 0.1f, 3.0f, 0.78f);
             DrawFloatProp("_TwilightAutoExposure", CloudSkyLiteLoc.Tr("晨昏/星夜自动曝光补偿", "薄明・夜間の自動露出", "Twilight Auto Exposure"), 0f, 1f, 0.82f);
             DrawFloatProp("_TwilightBlueClarity", CloudSkyLiteLoc.Tr("蓝调时刻宝石蓝通透度", "ブルーアワー群青透明度", "Blue Hour Sapphire Clarity"), 0f, 1f, 0.65f);
+            DrawFloatProp("_SkyClarity", CloudSkyLiteLoc.Tr("日间晴空湛蓝通透度", "日中青空の澄み度", "Daytime Sky Blue Clarity"), 0f, 1f, 0.0f);
             DrawToggleProp("_ToneMap", CloudSkyLiteLoc.Tr("ACES 电影级色调映射", "ACES トーンマップ", "ACES Tone Mapping"), true);
 
             if (ExpertMode || HasSearch)
             {
                 CloudSkyLiteGuiStyle.DrawSubHeader(CloudSkyLiteLoc.Tr("大气介质浓度（修改后点下方重烘 24h 查表）", "大気媒質パラメータ（変更後はLUT再生成）", "Medium Densities (Rebake LUT after edit)"));
                 DrawFloatProp("_AirDensity", CloudSkyLiteLoc.Tr("瑞利空气分子密度", "レイリー空気密度", "Rayleigh Air Density"), 0.2f, 2.5f, 1.0f);
-                DrawFloatProp("_AerosolDensity", CloudSkyLiteLoc.Tr("气溶胶雾霾浓度", "エアロゾル濃度", "Aerosol Haze"), 0.1f, 3.0f, 1.0f);
-                DrawFloatProp("_OzoneDensity", CloudSkyLiteLoc.Tr("臭氧带吸收倍率", "オゾン吸収倍率", "Ozone Absorption"), 0.2f, 2.5f, 1.0f);
+                DrawFloatProp("_AerosolDensity", CloudSkyLiteLoc.Tr("气溶胶雾霾浓度", "エアロゾル濃度", "Aerosol Haze"), 0.01f, 3.0f, 1.0f);
+                DrawFloatProp("_OzoneDensity", CloudSkyLiteLoc.Tr("臭氧带吸收倍率", "オゾン吸収倍率", "Ozone Absorption"), 0.2f, 5f, 1.0f);
                 DrawColorProp("_GroundColor", CloudSkyLiteLoc.Tr("地表反照颜色", "地表アルベド色", "Ground Albedo"), new Color(0.12f, 0.14f, 0.16f, 1f), false);
 
                 GUILayout.Space(3f);

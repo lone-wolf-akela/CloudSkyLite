@@ -2,7 +2,7 @@
 
 > **[CloudSky](https://github.com/chris0214/CloudSky) 的 2.5D 轻量化地面视角分支** —— 专为 VRChat 世界打造的物理光谱大气、2.5D 真三维翻页雕刻云、24h 日夜交替、`M` 键可缩放手绘云图、地面动态云影与 Quest 静态 HDR 烘焙系统。
 
-本项目全部代码、着色器、编辑器工具与程序化云图噪声采用 **MIT License**（见 [LICENSE](LICENSE) 与 [Assets/CloudSkyLite/LICENSE.txt](Assets/CloudSkyLite/LICENSE.txt)）。`CloudSkyLite` 不附带任何第三方观测天体数据包，所有程序化星空、银河与云图均为 100% 独立净室生成，全仓纯 MIT 开源。
+本项目全部代码、着色器、编辑器工具与程序化云图噪声采用 **MIT License**（见 [LICENSE](LICENSE) 与 [Assets/CloudSkyLite/LICENSE.txt](Assets/CloudSkyLite/LICENSE.txt)）。全部 HLSL/CG/Compute 着色器与云、星空、银河的程序化生成均为独立净室实现；星空与银河另可选使用下方第 6 节列出的公开天文观测数据（HYG v4.4 星表、ESO 银河全景、NASA SVS 2020 银河层），这些数据保留其各自的公开来源与署名，详见 [RealSky.NOTICE.md](Assets/CloudSkyLite/Sources~/Celestial/RealSky.NOTICE.md)。
 
 ---
 
@@ -24,7 +24,7 @@
 | 运行时 C# 脚本 | **`0`**（所有 `.cs` 仅位于 `Editor/`，100% VRChat SDK3 原生上传，无 Udon 依赖） |
 | 3D 体积贴图 (`Texture3D`) | **`0`**（以 2D 平铺 `8×8` Z 切片三维花菜图集替代体积纹理） |
 | D3D11 SM 5.0 采样器占用 | **`2 / 16`**（原生兼容 VR Single-Pass Stereo Instanced 与 VRChat 镜中画质分级） |
-| 预烘焙贴图总大小 | **`7.77 MB`**（较 3D 体积云版 `~180 MB` 节省约 **95.7%**；`CloudLite_PaintMap.png` 仅 `3.4 KB`） |
+| 预烘焙贴图总大小 | **`7.77 MB`**（较 3D 体积云版 `~180 MB` 节省约 **95.7%**；`CloudLite_PaintMap.png` 仅 `3.4 KB`）。可选真实星空数据另计 **`~18.5 MB`**（HYG 星表纹理 `16 MB` + 银河全景 `2.5 MB`），不用则此三项可整目录删除 |
 | 核心扩展功能 | 类游戏 `M` 键可缩放 512×512 手绘战术云图 · 零脚本 CRT 地面动态云影 · 一键烘焙 Quest 静态 HDR 天空盒（`.exr`） |
 
 ---
@@ -40,6 +40,31 @@
    - **VRChat 零脚本发布 / Quest 离线烘焙**：点击底部 **`[一键发布 VRChat 天空材质]`** 按场景独立输出至 `Assets/CloudSkyLitePublished/<场景名>/`；如需支持 Quest 安卓一体机或极致省电大世界，可在 **`烘焙与发布`** 页一键离线烘焙 6 面体 `.exr` 静态 HDR 天空盒（`512 / 1024 / 2048`）。
 
 > 更完整的快捷键、参数与烘焙说明请参阅 [Assets/CloudSkyLite/Documentation/USER_GUIDE_LITE.md](Assets/CloudSkyLite/Documentation/USER_GUIDE_LITE.md)。
+
+---
+
+## 真实星空、银河与流星雨（可选数据资产）
+
+夜晚部分在纯程序化实现之外，另外接入了三套公开天文观测数据。三项均为**可选**：删掉 `Assets/CloudSkyLite/Generated/RealSky/` 目录或把对应开关切回「程序化」，着色器会自动回退到零贴图的程序化星空与银河带，不报错、不丢功能。
+
+| 数据 | 文件 | 大小 | 用途 |
+| :--- | :--- | ---: | :--- |
+| **HYG v4.4 星表**（9 万颗恒星） | `Generated/RealSky/CloudLite_HygStarData.asset` | `16.0 MB` | `_StarSource = RealHYGCatalog`：按真实星表位置与视星等绘制恒星，含 B−V 恒星色温 |
+| **ESO/S. Brunier 银河全景** | `Generated/RealSky/CloudLite_ESO_MilkyWay.png` | `1.3 MB` | `_GalaxySource = ESO_Observed_Galactic`：银道坐标系观测全景（默认） |
+| **NASA SVS 2020 纯净银河层** | `Generated/RealSky/CloudLite_NASA_MilkyWay.png` | `1.2 MB` | `_GalaxySource = NASA_SVS2020_CleanHDR`：已重投影到银道坐标系，高纬度无极点拉伸 |
+
+配套的着色器特性（全部零运行时脚本、零 `Texture3D`）：
+
+- **物理星光闪烁**：Kasten & Young (1989) 大气质量 × Young (1967) 对数正态闪烁，低空自动分离 RGB 色散；高角分辨率/低分辨率下自动切换到未分辨辐亮度，消除 VR 星点爆闪。
+- **逐星对比度与尺寸分布**：在受月照影响的夜空里优先保留亮星，避免银河把星点淹没。
+- **观测银河**：5×5 中值去星预处理 + 可分离高斯重建，保留暗尘埃带与银心同时剔除照片噪点。
+- **解析流星雨**：0 贴图、0 循环的辐射点透视针状拖尾，含大火球与电离余迹，辐射点（仰角/方位角）可调。
+
+### 重建数据资产
+
+`Tools -> CloudSkyLite -> Build Real Sky Assets (HYG Stars + Milky Way)` 会用 `Assets/CloudSkyLite/Sources~/Celestial/` 下的原始素材重新生成上述贴图。该 `Sources~` 目录带 `~` 后缀，Unity 不导入、不进包体，仅用于重建。
+
+> 仓库已附带 HYG 星表 JSON（`2.4 MB`）与 ESO 全景 JPEG（`7.9 MB`，均为 MIT/公有领域可再分发素材），但**不附带** `34.7 MB` 的 NASA SVS 原始 `.exr`（已在 `.gitignore` 中排除）。需要重建 NASA 银河图时，请从 <https://svs.gsfc.nasa.gov/4851> 下载 `milkyway_2020_4k.exr`，重命名为 `NASA-SVS2020-MilkyWay.exr` 放入上述目录，该模式下着色器会打印缺失提示。
 
 ---
 
@@ -68,4 +93,15 @@
 - **Heinz Neckel & Dietrich Labs (Solar Physics 1994)** & **Þorsteinn Sæmundsson (1986)** —— 波长相关太阳光球临边昏暗与近地平线大气蒙气差折射。
 - **Henrik Wann Jensen et al. (SIGGRAPH 2001)**, *A Physically-Based Night Sky Model* —— Lommel-Seeliger 月壤后向散射与月相/冷银蓝月光夜空散射模型。
 - **Fritz Kasten & Andrew T. Young (Applied Optics 1989)** & **Walter Tape (1994)** —— 大气光学质量恒星低空色散闪烁与 41°+52° 零贴图解析双彩虹几何光学。
+- **Young (1967)**, *A theory of scintillation for two-component point sources* & **[itzMeerkat/Godot-RealisticEnvironments](https://github.com/itzMeerkat/Godot-RealisticEnvironments) (MIT)** —— 对数正态闪烁幅度、低空 RGB 色散解相关与三谐波湍流波，构成 `_StarScintillation` 的物理基础（净室改写为 HLSL）。
 - **Lagarde & de Rousiers (SIGGRAPH 2014)**, **Haber et al. (ACM TOG 2005)** & **Jorge Jimenez (SIGGRAPH 2014)** —— 晨昏对数照度自动曝光、人眼暗视觉偏移与 Interleaved Gradient Noise 抗噪（配合零三角函数八面体 VR 双目稳定抖动）。
+
+### 5. 第三方天文观测数据（Third-Party Data）
+以下数据**不属于** MIT 授权范围，按其原始来源的公开使用条款分发，具体署名见 [RealSky.NOTICE.md](Assets/CloudSkyLite/Sources~/Celestial/RealSky.NOTICE.md)：
+
+- **HYG Database v4.4** (David Nash, Astronomy Nexus) —— 汇编自 Hipparcos / Yale Bright Star / Gliese 星表，CC BY-SA 4.0。
+- **ESO Milky Way Panorama** (Serge Brunier / ESO) —— 欧洲南天天文台公开全景图，CC BY 4.0，需署名 ESO/S. Brunier。
+- **NASA SVS "Deep Star Maps 2020"** (NASA/Goddard SVS, Gaia DR2 ESA/Gaia/DPAC) —— 公有领域，需署名 NASA/Goddard/SVS 与 ESA/Gaia/DPAC。
+- **NASA LROC CGI Moon Kit 月面反射率图** (NASA/Goddard/SVS) —— 公有领域，需署名 NASA/Goddard/SVS。
+
+> 上述观测数据仅作为可选素材随仓库分发，CloudSkyLite 的着色器与编辑器代码不包含其源码，也不依赖其存在。

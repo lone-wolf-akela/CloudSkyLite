@@ -1212,16 +1212,115 @@ namespace CloudSkyLite.Editor
                 DrawFloatProp("_StarIntensity", CloudSkyLiteLoc.Tr("星光亮度", "星の明るさ", "Star Brightness"), 0f, 4f, 1.15f);
                 if (ExpertMode || HasSearch)
                 {
+                    DrawStarSourceProp();
                     DrawFloatProp("_StarDensity", CloudSkyLiteLoc.Tr("程序化星点密度", "星の密度", "Star Density"), 0f, 2f, 1.0f);
-                    DrawFloatProp("_StarScintillation", CloudSkyLiteLoc.Tr("大气星光闪烁度", "星の瞬き", "Star Twinkle"), 0f, 0.6f, 0.18f);
+                    DrawFloatProp("_StarScintillation", CloudSkyLiteLoc.Tr("大气星光闪烁度（地平线附近自动分离 RGB 色散）", "大気の瞬き（低空でRGB分散）", "Star Twinkle (RGB dispersion near horizon)"), 0f, 0.6f, 0.18f);
+                    DrawFloatProp("_StarSize", CloudSkyLiteLoc.Tr("恒星角半径 (°)", "恒星の視半径 (°)", "Star Angular Width (deg)"), 0.008f, 0.08f, 0.024f);
+                    if (targetMaterial.HasProperty("_StarSource") && targetMaterial.GetFloat("_StarSource") > 0.5f)
+                        DrawFloatProp("_StarLimitMagnitude", CloudSkyLiteLoc.Tr("HYG 最暗星等", "HYG 限界等級", "HYG Faintest Magnitude"), 1f, 7.5f, 6.5f);
                 }
             }
 
             DrawToggleProp("_GalaxyEnabled", CloudSkyLiteLoc.Tr("开启璀璨银河带", "天の川を表示", "Enable Milky Way"), true);
             if (targetMaterial.GetFloat("_GalaxyEnabled") > 0.5f)
+            {
                 DrawFloatProp("_GalaxyIntensity", CloudSkyLiteLoc.Tr("银河亮度", "天の川の明るさ", "Milky Way Brightness"), 0f, 4f, 1.0f);
+                if (ExpertMode || HasSearch)
+                {
+                    DrawGalaxySourceProp();
+                    DrawFloatProp("_GalaxySaturation", CloudSkyLiteLoc.Tr("银河饱和度", "天の川の彩度", "Milky Way Saturation"), 0f, 2f, 0.85f);
+                    DrawFloatProp("_GalaxyContrast", CloudSkyLiteLoc.Tr("银河对比度", "天の川のコントラスト", "Milky Way Contrast"), 0.5f, 2f, 1.05f);
+                    if (targetMaterial.HasProperty("_ObservedGalaxyTex") && targetMaterial.GetTexture("_ObservedGalaxyTex") != null)
+                        DrawFloatProp("_GalaxyFineDetail", CloudSkyLiteLoc.Tr("观测银河程序化细节", "観測天の川の微細構造", "Observed Galaxy Fine Detail"), 0f, 1f, 0f);
+                }
+            }
+
+            GUILayout.Space(3f);
+            DrawToggleProp("_MeteorEnabled", CloudSkyLiteLoc.Tr("开启流星雨（全程序化 0 贴图）", "流星群（0テクスチャ）", "Enable Meteor Shower (0-Tex)"), false);
+            if (targetMaterial.HasProperty("_MeteorEnabled") && targetMaterial.GetFloat("_MeteorEnabled") > 0.5f)
+            {
+                DrawFloatProp("_MeteorRate", CloudSkyLiteLoc.Tr("流星频率（颗/秒）", "流星の頻度（個/秒）", "Meteors Per Second"), 0.05f, 3f, 0.6f);
+                DrawFloatProp("_MeteorBrightness", CloudSkyLiteLoc.Tr("流星亮度", "流星の明るさ", "Meteor Radiance Gain"), 0f, 4f, 1.0f);
+                DrawFloatProp("_MeteorFireballRatio", CloudSkyLiteLoc.Tr("大火球概率", "大火球の頻度", "Fireball Frequency"), 0f, 1f, 0.35f);
+                if (ExpertMode || HasSearch)
+                {
+                    Vector4 radiant = targetMaterial.HasProperty("_MeteorRadiant")
+                        ? targetMaterial.GetVector("_MeteorRadiant") : new Vector4(45f, 45f, 0f, 0f);
+                    EditorGUI.BeginChangeCheck();
+                    float radEl = EditorGUILayout.Slider(CloudSkyLiteLoc.Tr("辐射点仰角 (°)", "放射点の仰角 (°)", "Radiant Elevation (deg)"), radiant.x, 0f, 90f);
+                    float radAz = EditorGUILayout.Slider(CloudSkyLiteLoc.Tr("辐射点方位角 (°)", "放射点の方位角 (°)", "Radiant Azimuth (deg)"), radiant.y, 0f, 360f);
+                    if (EditorGUI.EndChangeCheck())
+                    {
+                        Undo.RecordObject(targetMaterial, "Edit Meteor Radiant");
+                        targetMaterial.SetVector("_MeteorRadiant", new Vector4(radEl, radAz, radiant.z, radiant.w));
+                        EditorUtility.SetDirty(targetMaterial);
+                        SceneView.RepaintAll();
+                    }
+                }
+            }
 
             CloudSkyLiteGuiStyle.EndFoldoutCard();
+        }
+
+        private static string[] LocalizedChoices(string[] zh, string[] ja, string[] en)
+        {
+            switch (CloudSkyLiteLoc.Language)
+            {
+                case CloudSkyLiteLanguage.JaJP: return ja;
+                case CloudSkyLiteLanguage.EnUS: return en;
+                default: return zh;
+            }
+        }
+
+        private void DrawStarSourceProp()
+        {
+            if (!targetMaterial.HasProperty("_StarSource"))
+                return;
+            EditorGUI.BeginChangeCheck();
+            float current = targetMaterial.GetFloat("_StarSource");
+            int picked = EditorGUILayout.Popup(
+                CloudSkyLiteLoc.Tr("星空数据来源", "星空データ源", "Star Source"), current > 0.5f ? 1 : 0,
+                LocalizedChoices(
+                    new[] { "程序化星空", "HYG v4.4 真实星表" },
+                    new[] { "プロシージャル星空", "HYG v4.4 実星表" },
+                    new[] { "Procedural Stars", "HYG v4.4 Real Catalog" }));
+            if (EditorGUI.EndChangeCheck())
+            {
+                Undo.RecordObject(targetMaterial, "Change Star Source");
+                if (picked == 1 && targetMaterial.GetTexture("_RealStarData") == null)
+                    CloudSkyLiteRealSky.ApplyToMaterial(targetMaterial, true, 0);
+                targetMaterial.SetFloat("_StarSource", picked == 1 ? 1f : 0f);
+                EditorUtility.SetDirty(targetMaterial);
+                SceneView.RepaintAll();
+            }
+        }
+
+        private void DrawGalaxySourceProp()
+        {
+            if (!targetMaterial.HasProperty("_GalaxySource"))
+                return;
+            EditorGUI.BeginChangeCheck();
+            int current = Mathf.Clamp(Mathf.RoundToInt(targetMaterial.GetFloat("_GalaxySource")), 0, 2);
+            string[] labels = LocalizedChoices(
+                new[] { "程序化银河带", "ESO 观测银河全景", "NASA SVS 2020 纯净 HDR" },
+                new[] { "プロシージャル天の川", "ESO 観測天の川", "NASA SVS 2020 HDR" },
+                new[] { "Procedural Band", "ESO Observed", "NASA SVS 2020 Clean HDR" });
+            int picked = EditorGUILayout.Popup(
+                CloudSkyLiteLoc.Tr("银河贴图来源", "天の川マップ源", "Galaxy Map Source"), current, labels);
+            if (EditorGUI.EndChangeCheck())
+            {
+                Undo.RecordObject(targetMaterial, "Change Galaxy Source");
+                if (!CloudSkyLiteRealSky.ApplyGalaxySource(targetMaterial, picked))
+                {
+                    if (picked > 0)
+                        Debug.LogWarning("[CloudSkyLite] Galaxy panorama for source " + picked
+                            + " is unavailable; falling back to the procedural Milky Way band. "
+                            + "Run Tools > CloudSkyLite > Build Real Sky Assets.");
+                    picked = 0;
+                }
+                EditorUtility.SetDirty(targetMaterial);
+                SceneView.RepaintAll();
+            }
         }
 
         private void DrawRainbowCard()

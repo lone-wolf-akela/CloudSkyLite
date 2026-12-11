@@ -119,12 +119,21 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
         [ToggleUI] _StarsAutoVisibility ("Auto Fade In Daylight", Float) = 1
         [ToggleUI] _GalaxyEnabled ("Show Milky Way", Float) = 1
         [NoScaleOffset] _ObservedGalaxyTex ("Milky Way Panorama (Optional)", 2D) = "black" {}
+        [Enum(Procedural,0,ESO_Observed_Galactic,1,NASA_SVS2020_CleanHDR,2)] _GalaxySource ("Milky Way Map Source", Float) = 0
         _GalaxyIntensity ("Milky Way Brightness", Range(0, 4)) = 1.0
         _GalaxySaturation ("Milky Way Saturation", Range(0, 2)) = 0.85
         _GalaxyContrast ("Milky Way Contrast", Range(0.5, 2)) = 1.05
+        _GalaxyFineDetail ("Observed Galaxy Fine Detail", Range(0, 1)) = 0
         [HideInInspector] _WorldToEquatorial0 ("Equatorial X", Vector) = (0, 0, 1, 0)
         [HideInInspector] _WorldToEquatorial1 ("Equatorial Y", Vector) = (1, 0, 0, 0)
         [HideInInspector] _WorldToEquatorial2 ("Equatorial Z", Vector) = (0, 1, 0, 0)
+
+        [Header(Meteor Shower Night Optics)]
+        [ToggleUI] _MeteorEnabled ("Enable Meteor Shower", Float) = 0
+        _MeteorRate ("Meteors Per Second", Range(0, 3)) = 0.6
+        _MeteorBrightness ("Meteor Radiance Gain", Range(0, 4)) = 1.0
+        _MeteorFireballRatio ("Fireball Frequency", Range(0, 1)) = 0.35
+        _MeteorRadiant ("Radiant Elevation Azimuth (deg)", Vector) = (45, 45, 0, 0)
 
         [Header(Aurora Night Northern Lights)]
         [Toggle(_CLOUDSKY25D_AURORA)] _AuroraFeature ("Compile Aurora", Float) = 1
@@ -395,9 +404,9 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                         float galVis = 1.0;
                         if (_StarsAutoVisibility > 0.5)
                         {
-                            float sLum = rcp(1.0 + 1050.0 * skyLuma);
+                            float sLum = rcp(1.0 + 60.0 * skyLuma);
                             starVis = (sLum * sLum) * (1.0 - smoothstep(-0.095, -0.048, sunDir.y));
-                            float gLum = rcp(1.0 + 6500.0 * skyLuma);
+                            float gLum = rcp(1.0 + 180.0 * skyLuma);
                             galVis = (gLum * gLum) * (1.0 - smoothstep(-0.195, -0.112, sunDir.y));
                         }
                         bool wantStars = (_StarsEnabled > 0.5) && (starVis > 1e-4);
@@ -407,7 +416,7 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                             float3 stars = 0.0;
                             float3 galaxy = 0.0;
                             [branch] if (wantStars)
-                                stars = CS25DStarsRadiance(direction, rayFootprint, animTime) * starVis;
+                                stars = CS25DStarsRadiance(direction, rayFootprint, animTime, skyLuma) * starVis;
                             [branch] if (wantGalaxy)
                                 galaxy = CS25DGalaxyRadiance(direction, rayFootprint) * galVis;
                             float moonOcc = (_MoonEnabled > 0.5) ? CS25DMoonOcclusion(direction, moonDir, rayFootprint) : 0.0;
@@ -416,6 +425,14 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                         }
                     }
                 #endif
+
+                // Analytic meteor shower (independent of the star/galaxy feature toggle)
+                [branch] if (_MeteorEnabled > 0.5 && sunDir.y < -0.055 && direction.y > -0.01)
+                {
+                    float meteorMoonOcc = (_MoonEnabled > 0.5) ? CS25DMoonOcclusion(direction, moonDir, rayFootprint) : 0.0;
+                    sky += CS25DMeteorShowerOptics(direction, sunDir, heightKm, rayFootprint, animTime)
+                         * (1.0 - meteorMoonOcc);
+                }
 
                 #if defined(_CLOUDSKY25D_AURORA)
                     [branch] if (_AuroraEnabled > 0.5 && sunDir.y < -0.015 && direction.y > 0.005)

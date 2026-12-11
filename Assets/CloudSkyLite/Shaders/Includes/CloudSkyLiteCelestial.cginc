@@ -36,6 +36,8 @@ float _GalaxyEnabled;
 float _GalaxyIntensity;
 float _GalaxySaturation;
 float _GalaxyContrast;
+float _GalaxySource;      // 1 = ESO observed panorama (galactic), 2 = NASA SVS 2020 clean HDR (equatorial)
+float _GalaxyFineDetail;  // observed-panorama procedural fine modulation
 float4 _WorldToEquatorial0;
 float4 _WorldToEquatorial1;
 float4 _WorldToEquatorial2;
@@ -56,6 +58,13 @@ float _RainbowIntensity;
 float _SecondaryRainbowIntensity;
 float _RainbowWidth;
 float4 _RainbowPose; // x: azimuth offset deg, y: elevation offset deg, z: roll deg, w: arc span deg (360=full)
+
+// Meteor shower uniforms (0 texture fetches, fully analytic)
+float _MeteorEnabled;
+float _MeteorRate;
+float _MeteorBrightness;
+float _MeteorFireballRatio;
+float4 _MeteorRadiant;  // x: radiant elevation (deg), y: radiant azimuth (deg), z/w: reserved
 
 // ----------------------------------------------------------------------------
 // Physical Moon Disk & Phase (Lommel-Seeliger + Jensen Opposition Backscatter)
@@ -246,19 +255,60 @@ float CS25DRealStarBucket(float3 dir)
     return face * 1024.0 + cell.y * 32.0 + cell.x;
 }
 
-float CS25DStarTwinkle(float3 seed, float elevY, float animTime)
+// Relative optical air mass X(theta) toward sine elevation y (Kasten & Young 1989).
+float CS25DStarAirMass(float y)
 {
-    float sc = max(_StarScintillation, 0.0);
-    if (sc <= 0.001)
-        return 1.0;
-    float airMass = rcp(max(elevY, 0.02) + 0.15);
-    float amp = min(sc * pow(airMass, 1.15) * 0.55, 0.65);
-    float phase = dot(seed, float3(12.9898, 78.233, 37.719));
-    float w = sin(animTime * 4.3 + phase) * 0.6 + sin(animTime * 7.1 + phase * 1.7) * 0.4;
-    return exp(amp * w - 0.5 * amp * amp);
+    float elevDeg = asin(clamp(y, 0.0, 1.0)) * (180.0 / CS25D_PI);
+    return rcp(max(y, 0.0) + 0.50572 * pow(elevDeg + 6.07995, -1.6364));
 }
 
-float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime)
+float CS25DStarTwinkleHash13(float3 p)
+{
+    p = frac(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return frac((p.x + p.y) * p.z);
+}
+
+// Unit-variance temporal turbulence wave (Godot-RealisticEnvironments, MIT):
+// Three harmonic sines in [1.5..7.0] Hz quantized to a 3600 s period so time wraps seamlessly.
+float CS25DStarTwinkleWave(float3 seed, float animTime)
+{
+    float wrappedTime = fmod(max(animTime, 0.0), 3600.0);
+    float sum = 0.0;
+    [unroll]
+    for (int i = 0; i < 3; ++i)
+    {
+        float3 s = seed + (float)i * 17.31;
+        float freq = round(lerp(1.5, 7.0, CS25DStarTwinkleHash13(s)) * 3600.0) / 3600.0;
+        sum += sin(6.2831853 * (freq * wrappedTime + CS25DStarTwinkleHash13(s.zxy + 4.7)));
+    }
+    return sum * 0.8164966;
+}
+
+// Energy-conserving log-normal scintillation with low-horizon atmospheric dispersion RGB split (Young 1967):
+// Zenith stars twinkle gently in white; near the horizon (airMass > 2) dispersion separates R/G/B light paths.
+float3 CS25DStarScintillationMod(float3 starSeed, float worldElevY, float animTime)
+{
+    float scint = max(_StarScintillation, 0.0);
+    if (scint <= 0.001)
+        return 1.0;
+    float airMass = CS25DStarAirMass(worldElevY);
+    float spread = min(scint * pow(airMass, 1.5), 0.78);
+    float mono = CS25DStarTwinkleWave(starSeed, animTime);
+    float chromaBlend = saturate((airMass - 2.0) / 10.0);
+    float3 wave = mono.xxx;
+    if (chromaBlend > 0.001)
+    {
+        float3 rgbWave = float3(
+            CS25DStarTwinkleWave(starSeed + 1.1, animTime),
+            CS25DStarTwinkleWave(starSeed + 2.3, animTime),
+            CS25DStarTwinkleWave(starSeed + 3.7, animTime));
+        wave = lerp(mono.xxx, rgbWave, chromaBlend);
+    }
+    return exp(spread * wave - 0.5 * spread * spread);
+}
+
+float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, float skyBackground)
 {
     if (_StarsEnabled < 0.5 || _StarIntensity <= 0.0)
         return 0.0;
@@ -276,7 +326,7 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime)
         float pixelSig = min(max(rayFootprint, 1e-6) * 0.5, 0.005);
         float var = size * size + pixelSig * pixelSig;
         float3 rad = 0.0;
-        int count = min((int)bucket.y, 128);
+        int count = min((int)bucket.y, 512);
         [loop]
         for (int idx = 0; idx < 128; ++idx)
         {
@@ -285,10 +335,13 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime)
             if (star.w > _StarLimitMagnitude) break;
             float3 diff = eqDir - star.xyz;
             float d2 = dot(diff, diff);
-            if (d2 > 14.0 * var) continue;
+            if (d2 > 16.0 * var) continue;
             float3 col = CS25DReadRealStar(bucket.x + idx * 2.0 + 1.0).rgb
-                       * CS25DStarTwinkle(star.xyz * 50.0, worldDir.y, animTime);
+                       * CS25DStarScintillationMod(star.xyz * 1000.0, worldDir.y, animTime);
             float flux = 0.000436332 * 0.000436332 * 24.0 * pow(10.0, -0.4 * star.w);
+            // Per-star contrast control preserves bright stars before faint ones on a lit night sky.
+            float visibleFlux = flux * max(_StarIntensity, 0.0);
+            flux *= visibleFlux / max(visibleFlux + skyBackground * 6e-6, 1e-15);
             rad += col * exp(-0.5 * d2 / var) * flux / var;
         }
         return max(rad * _StarIntensity, 0.0);
@@ -301,7 +354,7 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime)
     const float shellR = 46.0;
     int3 center = (int3)floor(rotDir * shellR);
     uint seed = (uint)max(_StarSeed, 0.0);
-    float prob = saturate(_StarDensity * 0.30);
+    float prob = saturate(_StarDensity * 0.32);
     float size = clamp(_StarSize, 0.008, 0.08) * (CS25D_PI / 180.0);
     float pixVar = max(rayFootprint * rayFootprint, 1e-12) * 0.25;
     float maxSig = 0.2 / shellR;
@@ -315,13 +368,15 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime)
         int3 cell = center + int3(x, y, z);
         uint3 uk = asuint(cell);
         uint key = CS25DStarHash(uk.x * 0x8DA6B343u ^ uk.y * 0xD8163841u ^ uk.z * 0xCB1AB31Fu ^ seed * 0x9E3779B9u);
+        uint keyY = CS25DStarHash(key ^ 0xA341316Cu);
+        uint keyZ = CS25DStarHash(key ^ 0xC8013EA4u);
         uint sel = CS25DStarHash(key ^ 0xAD90777Du);
         if (CS25DStarUnit(sel) >= prob)
             continue;
         float3 cand = (float3)cell + float3(
             CS25DStarUnit(key),
-            CS25DStarUnit(CS25DStarHash(key ^ 0xA341316Cu)),
-            CS25DStarUnit(CS25DStarHash(key ^ 0xC8013EA4u)));
+            CS25DStarUnit(keyY),
+            CS25DStarUnit(keyZ));
         float r = length(cand);
         if (abs(r - shellR) > 0.5)
             continue;
@@ -329,22 +384,68 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime)
         float3 diff = rotDir - sDir;
         float d2 = dot(diff, diff);
         float rank = CS25DStarUnit(CS25DStarHash(key ^ 0x7E95761Eu));
-        float bright = (rank > 0.996) ? (0.9 + 5.0 * pow((rank - 0.996) / 0.004, 2.0))
-                     : ((rank > 0.93) ? (0.08 + 0.72 * pow((rank - 0.93) / 0.066, 2.0))
+        float bright = (rank > 0.997) ? (0.9 + 5.0 * pow((rank - 0.997) / 0.003, 2.0))
+                     : ((rank > 0.94) ? (0.08 + 0.72 * pow((rank - 0.94) / 0.057, 2.0))
                                       : (0.008 + 0.052 * rank * rank));
-        float var = min(size * size + pixVar, maxVar);
-        if (d2 > 14.0 * var)
+        // Per-star angular size spread: bright stars read slightly larger, none identical.
+        float spread = lerp(0.8, 1.2, CS25DStarUnit(keyZ ^ sel)) * (rank > 0.997 ? 1.2 : 1.0);
+        float intrinsicVar = size * size * spread * spread;
+        float var = min(intrinsicVar + pixVar, maxVar);
+        if (d2 > 16.0 * var)
             continue;
-        float colorIdx = CS25DStarUnit(CS25DStarHash(key ^ 0x51F2A91Bu));
+        // Broadening the Gaussian lowers its peak by the same area factor, retaining integrated flux.
+        float gaussian = exp(-0.5 * d2 / max(var, 1e-12));
+        float flux = 0.000436332 * 0.000436332 * bright;
+        // Per-star contrast control preserves bright stars before faint ones on a lit night sky.
+        float visibleFlux = flux * max(_StarIntensity, 0.0);
+        flux *= visibleFlux / max(visibleFlux + skyBackground * 6e-6, 1e-15);
+        float colorIdx = CS25DStarUnit(CS25DStarHash(key ^ 0x6C8E9CF5u));
         float3 tint = (colorIdx < 0.7)
             ? lerp(float3(0.72, 0.83, 1.0), float3(1.0, 0.98, 0.95), colorIdx / 0.7)
-            : lerp(float3(1.0, 0.98, 0.95), float3(1.0, 0.80, 0.60), (colorIdx - 0.7) / 0.3);
+            : lerp(float3(1.0, 0.98, 0.95), float3(1.0, 0.81, 0.61), (colorIdx - 0.7) / 0.3);
         tint /= dot(tint, float3(0.2126, 0.7152, 0.0722));
-        float flux = 0.000436332 * 0.000436332 * 9.5 * bright;
-        float tw = CS25DStarTwinkle(sDir * 25.0, worldDir.y, animTime);
-        sum += tint * (exp(-0.5 * d2 / max(var, 1e-12)) * flux / max(var, 1e-12) * tw);
+        tint *= CS25DStarScintillationMod(sDir * 1000.0, worldDir.y, animTime);
+        sum += tint * (gaussian * flux / max(var, 1e-12));
     }
+
+    // At very small output sizes the 27-cell footprint cannot retain isolated stars.
+    // Fade to their expected unresolved radiance instead of clipping the neighbourhood
+    // or allowing an unbounded sample count (removes VR / low-resolution star popping).
+    float rawVar = size * size + pixVar;
+    float resolvedWeight = min(1.0, maxVar * maxVar / max(rawVar * rawVar, 1e-12));
+    float meanBrightness = 0.047856;
+    float meanRadiance = shellR * shellR * prob
+        * (2.0 * CS25D_PI) * 0.000436332 * 0.000436332 * meanBrightness;
+    sum = lerp(meanRadiance * float3(0.986, 0.994, 1.097), sum, resolvedWeight);
     return max(sum * _StarIntensity, 0.0);
+}
+
+// Filtered 3D value noise used for optional observed-panorama fine structure.
+float CS25DGalaxyValueNoise(float3 position, uint nseed)
+{
+    int3 cell = (int3)floor(position);
+    float3 weight = frac(position);
+    weight = weight * weight * (3.0 - 2.0 * weight);
+    uint3 c = asuint(cell);
+    uint h000 = CS25DStarHash(c.x * 0x8DA6B343u ^ c.y * 0xD8163841u ^ c.z * 0xCB1AB31Fu ^ nseed);
+    uint hx00 = CS25DStarHash((c.x + 1u) * 0x8DA6B343u ^ c.y * 0xD8163841u ^ c.z * 0xCB1AB31Fu ^ nseed);
+    uint h0y0 = CS25DStarHash(c.x * 0x8DA6B343u ^ (c.y + 1u) * 0xD8163841u ^ c.z * 0xCB1AB31Fu ^ nseed);
+    uint hxy0 = CS25DStarHash((c.x + 1u) * 0x8DA6B343u ^ (c.y + 1u) * 0xD8163841u ^ c.z * 0xCB1AB31Fu ^ nseed);
+    uint h00z = CS25DStarHash(c.x * 0x8DA6B343u ^ c.y * 0xD8163841u ^ (c.z + 1u) * 0xCB1AB31Fu ^ nseed);
+    uint hx0z = CS25DStarHash((c.x + 1u) * 0x8DA6B343u ^ c.y * 0xD8163841u ^ (c.z + 1u) * 0xCB1AB31Fu ^ nseed);
+    uint h0yz = CS25DStarHash(c.x * 0x8DA6B343u ^ (c.y + 1u) * 0xD8163841u ^ (c.z + 1u) * 0xCB1AB31Fu ^ nseed);
+    uint hxyz = CS25DStarHash((c.x + 1u) * 0x8DA6B343u ^ (c.y + 1u) * 0xD8163841u ^ (c.z + 1u) * 0xCB1AB31Fu ^ nseed);
+    float x00 = lerp(CS25DStarUnit(h000), CS25DStarUnit(hx00), weight.x);
+    float x10 = lerp(CS25DStarUnit(h0y0), CS25DStarUnit(hxy0), weight.x);
+    float x01 = lerp(CS25DStarUnit(h00z), CS25DStarUnit(hx0z), weight.x);
+    float x11 = lerp(CS25DStarUnit(h0yz), CS25DStarUnit(hxyz), weight.x);
+    return lerp(lerp(x00, x10, weight.y), lerp(x01, x11, weight.y), weight.z);
+}
+
+float CS25DGalaxyFilteredNoise(float3 position, float footprint, uint nseed)
+{
+    float resolved = 1.0 - smoothstep(0.35, 1.0, footprint);
+    return lerp(0.5, CS25DGalaxyValueNoise(position, nseed), resolved);
 }
 
 float3 CS25DGalaxyRadiance(float3 direction, float rayFootprint)
@@ -353,38 +454,245 @@ float3 CS25DGalaxyRadiance(float3 direction, float rayFootprint)
         return 0.0;
 
     float3 worldDir = normalize(direction);
+    float galMip = clamp(log2(max(rayFootprint * 325.0, 1.0)), 0.0, 8.0);
+
     if (_ObservedGalaxyTex_TexelSize.z > 4.0)
     {
         float3 eqDir = normalize(float3(
             dot(worldDir, _WorldToEquatorial0.xyz),
             dot(worldDir, _WorldToEquatorial1.xyz),
             dot(worldDir, _WorldToEquatorial2.xyz)));
-        // J2000 Equatorial -> Galactic basis
+
+        // Mode 1 & 2: Observed Milky Way panorama in J2000 Galactic coordinates (l, b).
+        // (Both CloudLite_ESO_MilkyWay and CloudLite_NASA_MilkyWay are stored in Galactic
+        // plate-carree so the Milky Way band sits on the equator with zero polar pinching.)
         float3 gal;
         gal.x = dot(eqDir, float3(-0.0548755604, -0.8734370902, -0.4838350155));
         gal.y = dot(eqDir, float3( 0.4941094279, -0.4448296300,  0.7469822445));
         gal.z = dot(eqDir, float3(-0.8676661490, -0.1980763734,  0.4559837762));
-        float2 uv = float2(atan2(gal.y, gal.x) / (2.0 * CS25D_PI) + 0.5,
-                           clamp(asin(clamp(gal.z, -1.0, 1.0)) / CS25D_PI + 0.5, 0.002, 0.998));
-        float mip = clamp(log2(max(rayFootprint * _ObservedGalaxyTex_TexelSize.z / (2.0 * CS25D_PI), 1.0)), 0.0, 5.0);
-        float3 col = max(CS25D_SAMPLE_REPEAT(_ObservedGalaxyTex, uv, mip).rgb, 0.0);
-        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-        col = max(lerp(luma.xxx, col, _GalaxySaturation), 0.0);
-        col = pow(max(col, 1e-6), _GalaxyContrast);
-        return col * (_GalaxyIntensity * 0.012);
+        float2 uv = float2(frac(0.5 - atan2(gal.y, gal.x) / (2.0 * CS25D_PI)),
+                           0.5 + asin(clamp(gal.z, -1.0, 1.0)) / CS25D_PI);
+        float3 observed = max(CS25D_SAMPLE_REPEAT(_ObservedGalaxyTex, uv, galMip).rgb, 0.0);
+        float luma = dot(observed, float3(0.2126, 0.7152, 0.0722));
+        observed = max(lerp(luma.xxx, observed, _GalaxySaturation), 0.0);
+        [branch] if (_GalaxyFineDetail > 0.0)
+        {
+            float fine = CS25DGalaxyFilteredNoise(gal * 360.0, rayFootprint * 360.0, 821u)
+                + 0.5 * CS25DGalaxyFilteredNoise(gal.yzx * 1100.0, rayFootprint * 1100.0, 907u)
+                + 0.25 * CS25DGalaxyFilteredNoise(gal.zxy * 2700.0, rayFootprint * 2700.0, 523u);
+            observed *= max(0.0, 1.0 + (fine - 0.875) * _GalaxyFineDetail * 0.35);
+        }
+        return pow(max(observed, 1e-6), max(_GalaxyContrast, 0.01)) * (0.40 * _GalaxyIntensity);
     }
 
     // Procedural fallback Milky Way band if no panorama texture is assigned
     float3 d = CS25DRotateCelestial(worldDir);
     float3 galAxis = normalize(float3(-0.55, 0.62, 0.56));
+    float3 galRight = normalize(cross(float3(0.0, 1.0, 0.0), galAxis));
+    float3 galUp = normalize(cross(galAxis, galRight));
     float lat = dot(d, galAxis);
-    float band = exp(-lat * lat * 18.0);
-    float core = exp(-dot(d - normalize(float3(0.55, 0.45, -0.70)), d - normalize(float3(0.55, 0.45, -0.70))) * 3.5);
-    float dust = 1.0 - 0.55 * exp(-lat * lat * 140.0) * (0.5 + 0.5 * sin(d.x * 9.0 + d.z * 7.0));
-    float3 col = lerp(float3(0.45, 0.62, 0.95), float3(0.95, 0.80, 0.62), core * 0.65);
-    return col * (band * dust * (0.011 + 0.020 * core) * _GalaxyIntensity);
+    float lon = atan2(dot(d, galUp), dot(d, galRight));
+
+    // Fast 3D trig-hash FBM for fine star-cloud wisps and dark dust rifts (0 texture taps)
+    float3 p1 = d * 9.0;
+    float n1 = sin(p1.x + cos(p1.y * 1.3 + p1.z)) * cos(p1.z * 1.1 - sin(p1.x * 1.7));
+    float3 p2 = d * 21.0 + float3(1.7, 3.1, 2.3);
+    float n2 = sin(p2.x * 1.2 + sin(p2.z * 1.4)) * cos(p2.y * 1.3 + cos(p2.x * 1.1));
+    float3 p3 = d * 46.0 + float3(4.2, 1.9, 5.7);
+    float n3 = sin(p3.y + cos(p3.x * 1.5)) * sin(p3.z - cos(p3.y * 1.3));
+    float fbm = saturate(0.5 + 0.25 * n1 + 0.15 * n2 + 0.10 * n3);
+
+    float band = exp(-lat * lat * (32.0 - 10.0 * fbm));
+    float3 coreDir = normalize(galRight * 0.52 + galUp * 0.85);
+    float coreDistSq = dot(d - coreDir, d - coreDir);
+    float core = exp(-coreDistSq * 4.5);
+
+    // Great Rift dark dust lane along the galactic equator
+    float riftWave = 0.028 * sin(lon * 3.0 + n1 * 1.4);
+    float riftLat = lat - riftWave;
+    float dustRift = 1.0 - 0.82 * exp(-riftLat * riftLat * 180.0) * smoothstep(0.25, 0.78, fbm);
+
+    float3 armCol = lerp(float3(0.20, 0.40, 0.95), float3(0.45, 0.68, 1.00), fbm);
+    float3 coreCol = float3(1.00, 0.76, 0.48);
+    float3 col = lerp(armCol, coreCol, saturate(core * 0.68));
+
+    float galLuma = dot(col, float3(0.2126, 0.7152, 0.0722));
+    col = max(lerp(galLuma.xxx, col, _GalaxySaturation), 0.0);
+    col = pow(max(col, 1e-6), _GalaxyContrast);
+
+    float density = band * (0.35 + 0.95 * fbm * fbm) * dustRift;
+    return col * (density * (0.030 + 0.055 * core) * _GalaxyIntensity);
 }
 #endif
+
+// ----------------------------------------------------------------------------
+// Analytic Meteor Shower (0 textures, 0 loops on the sky: 22+3 bounded spheres)
+//   Radiant-perspective hairlines matched to the star PSF so streaks stay a
+//   uniform ~1 px needle at any FOV/resolution, plus a whisper-faint
+//   post-burn ionization train on bright fireballs.
+// ----------------------------------------------------------------------------
+float CS25DMeteorRandom(float index, float mseed)
+{
+    return frac(sin(fmod(abs(index), 16381.0) * 31.416 + mseed * 12.9898) * 43758.5453);
+}
+
+float3 CS25DMeteorShowerOptics(float3 view, float3 sunDir, float heightKm, float rayFootprint, float time)
+{
+    if (_MeteorEnabled < 0.5 || _MeteorRate <= 0.0 || _MeteorBrightness <= 0.0 || sunDir.y >= -0.055 || view.y <= -0.01)
+        return 0.0;
+
+    float3 V = normalize(view);
+    float2 address = radians(_MeteorRadiant.xy);
+    float3 radiant = normalize(float3(cos(address.x) * sin(address.y), sin(address.x), cos(address.x) * cos(address.y)));
+    float3 right = normalize(cross(abs(radiant.y) > 0.99 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0), radiant));
+    float3 up = cross(radiant, right);
+
+    float rate = max(_MeteorRate, 0.05);
+    float fireballRatio = saturate(_MeteorFireballRatio);
+    // Offset the clock so a static frame at t=0 already shows mid-flight meteors.
+    float clock = max(time, 0.0) * rate + 19.35;
+
+    const float starSigma = 0.00038;
+    float pixelSigma = min(max(rayFootprint, 1e-5) * 0.52, 0.004);
+    float variance = starSigma * starSigma + pixelSigma * pixelSigma;
+    float psfNorm = (starSigma * starSigma) / variance;
+
+    float3 total = 0.0;
+
+    // Tier 1: 22 concurrent radiant-perspective hairline shower meteors (+3.0 .. -0.5 mag)
+    [loop] for (int k = 0; k < 22; k++)
+    {
+        float id = floor(clock) - (float)k;
+        float stagger = CS25DMeteorRandom(id, 1.0) * 0.92;
+        float age = (clock - id - stagger) / rate;
+        float life = lerp(0.48, 1.25, CS25DMeteorRandom(id, 2.0));
+        if (age <= 0.0 || age >= life) continue;
+
+        float ageNorm = saturate(age / life);
+        float azimuth = CS25DMeteorRandom(id, 3.0) * 2.0 * UNITY_PI;
+        float3 tangent = cos(azimuth) * right + sin(azimuth) * up;
+
+        float thetaStart = lerp(0.15, 1.14, CS25DMeteorRandom(id, 4.0));
+        float fore = clamp(sin(thetaStart), 0.26, 1.0);
+        float omega = lerp(0.32, 0.64, CS25DMeteorRandom(id, 7.0)) * fore;
+        float thetaHead = thetaStart + age * omega;
+        if (thetaHead > 1.60) continue;
+
+        float segLen = lerp(0.055, 0.19, CS25DMeteorRandom(id, 5.0)) * fore
+            * smoothstep(0.0, 0.22, ageNorm) * (1.0 - 0.25 * smoothstep(0.76, 1.0, ageNorm));
+        float thetaTail = max(thetaHead - max(segLen, 0.008), 0.02);
+
+        float3 P0 = cos(thetaTail) * radiant + sin(thetaTail) * tangent;
+        float3 P1 = cos(thetaHead) * radiant + sin(thetaHead) * tangent;
+        float3 mid = normalize(P0 + P1);
+        if (dot(V, mid) < cos(segLen * 0.60 + 0.025)) continue;
+
+        float3 seg = P1 - P0;
+        float uRaw = dot(V - P0, seg) / max(dot(seg, seg), 1e-8);
+        if (uRaw < -0.02 || uRaw > 1.02) continue;
+        float h = saturate(uRaw);
+        float3 closest = normalize(P0 + seg * h);
+        float3 diff = V - closest;
+        float d2 = dot(diff, diff);
+        if (d2 > 14.0 * variance) continue;
+
+        // C1 needle-tapered spindle at both ends: zero blunt nose, zero cone.
+        float spindle = pow(h, 2.1) * pow(1.0 - h, 1.35) * 4.85;
+        float timeEnv = smoothstep(0.0, 0.15, ageNorm) * (1.0 - smoothstep(0.68, 1.0, ageNorm));
+        float needle = exp(-0.5 * d2 / variance) * psfNorm;
+
+        float rMag = CS25DMeteorRandom(id, 6.0);
+        float peakFlux = lerp(0.28, 1.45, rMag * rMag);
+        float3 col = lerp(float3(0.80, 0.88, 1.00), float3(1.00, 0.97, 0.92), smoothstep(0.30, 0.82, h));
+        total += col * (needle * spindle * timeEnv * peakFlux);
+    }
+
+    // Tier 2: 3 bright Perseid / Geminid fireballs (-1.5 .. -3.0 mag)
+    if (fireballRatio > 0.01)
+    {
+        float fRate = max(rate * 0.36, 0.05);
+        float fClock = max(time, 0.0) * fRate + 11.58;
+        float haloVar = variance * 9.0;
+        [loop] for (int b = 0; b < 3; b++)
+        {
+            float bid = floor(fClock) - (float)b;
+            if (CS25DMeteorRandom(bid + 503.0, 11.0) > saturate(fireballRatio * 1.45)) continue;
+
+            float staggerB = CS25DMeteorRandom(bid + 503.0, 12.0) * 0.42;
+            float ageB = (fClock - bid - staggerB) / fRate;
+            float lifeB = lerp(0.62, 1.28, CS25DMeteorRandom(bid + 503.0, 13.0));
+            if (ageB <= 0.0 || ageB >= lifeB * 1.60) continue;
+
+            float azB = CS25DMeteorRandom(bid + 503.0, 14.0) * 2.0 * UNITY_PI;
+            float3 tangB = cos(azB) * right + sin(azB) * up;
+            float3 binormB = cross(radiant, tangB);
+
+            float thetaStartB = lerp(0.24, 1.04, CS25DMeteorRandom(bid + 503.0, 15.0));
+            float foreB = clamp(sin(thetaStartB), 0.28, 1.0);
+            float activeAge = min(ageB, lifeB);
+            float normB = saturate(ageB / lifeB);
+            float thetaHeadB = thetaStartB + activeAge * 0.44 * foreB;
+            if (thetaHeadB > 1.58) continue;
+
+            float segLenB = lerp(0.12, 0.26, CS25DMeteorRandom(bid + 503.0, 16.0)) * foreB * smoothstep(0.0, 0.18, normB);
+            float thetaTailB = max(thetaHeadB - max(segLenB, 0.012), 0.02);
+
+            float3 Q0 = cos(thetaTailB) * radiant + sin(thetaTailB) * tangB;
+            float3 Q1 = cos(thetaHeadB) * radiant + sin(thetaHeadB) * tangB;
+            float3 midB = normalize(Q0 + Q1);
+            if (dot(V, midB) < cos(segLenB * 0.60 + 0.035)) continue;
+
+            float3 segB = Q1 - Q0;
+            float uRawB = dot(V - Q0, segB) / max(dot(segB, segB), 1e-8);
+            if (uRawB < -0.03 || uRawB > 1.03) continue;
+            float hB = saturate(uRawB);
+            float3 closestB = normalize(Q0 + segB * hB);
+            float3 diffB = V - closestB;
+            float d2B = dot(diffB, diffB);
+
+            if (ageB < lifeB && d2B < 16.0 * haloVar)
+            {
+                float spindleCore = pow(hB, 1.95) * pow(1.0 - hB, 1.45) * 4.95;
+                float interiorBell = pow(sin(UNITY_PI * hB), 3.2);
+                float actEnv = smoothstep(0.0, 0.12, normB) * (1.0 - smoothstep(0.74, 1.0, normB));
+
+                float coreNeedle = exp(-0.5 * d2B / variance) * psfNorm * spindleCore * 2.15;
+                float airyGlow = exp(-0.5 * d2B / haloVar) * psfNorm * interiorBell * 0.014;
+
+                float3 wakeTint = float3(0.68, 0.90, 0.86);
+                float3 peakTint = float3(1.00, 0.96, 0.89);
+                float3 colCore = lerp(float3(0.86, 0.94, 0.96), float3(1.00, 0.98, 0.93), smoothstep(0.25, 0.72, hB));
+                float3 colGlow = lerp(wakeTint, peakTint, smoothstep(0.35, 0.78, hB));
+
+                total += (colCore * coreNeedle + colGlow * airyGlow) * actEnv;
+            }
+
+            // Whisper-faint post-burn ionization train after the fireball extinguishes.
+            float afterFade = smoothstep(lifeB * 0.78, lifeB * 1.04, ageB) * (1.0 - smoothstep(lifeB * 1.12, lifeB * 1.60, ageB));
+            if (afterFade > 0.001)
+            {
+                float postTime = max(ageB - lifeB * 0.78, 0.0);
+                float drift = sin(hB * 8.0 + bid * 2.7) * 0.0005 * postTime;
+                float3 drifted = normalize(closestB + binormB * drift);
+                float3 wDiff = V - drifted;
+                float wd2 = dot(wDiff, wDiff);
+                float trainVar = variance * lerp(2.5, 6.5, saturate(postTime));
+                if (wd2 < 12.0 * trainVar)
+                {
+                    float trainShape = pow(sin(UNITY_PI * hB), 2.4);
+                    float trainGlow = exp(-0.5 * wd2 / trainVar) * psfNorm * 0.045;
+                    total += float3(0.68, 0.86, 0.84) * (trainGlow * trainShape * afterFade);
+                }
+            }
+        }
+    }
+
+    return total * _MeteorBrightness
+        * smoothstep(0.055, 0.145, -sunDir.y)
+        * smoothstep(-0.01, 0.09, V.y)
+        * CS25DSunTransmittance(heightKm, max(V.y, 0.001));
+}
+
 
 // ----------------------------------------------------------------------------
 // Physical Double Rainbow (Primary 41.1 deg + Secondary 52.2 deg, 0 texture taps)

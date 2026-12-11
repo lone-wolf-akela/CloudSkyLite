@@ -1429,14 +1429,22 @@ namespace CloudSkyLite.Editor
             }
             if (mat.GetTexture("_ObservedGalaxyTex") == null)
             {
-                Texture2D gal = FindFirstTexture("Assets/CloudSky/Textures/Celestial", "svs")
+                // Prefer the CloudSkyLite generated panorama, then any legacy CloudSky panorama.
+                Texture2D gal = AssetDatabase.LoadAssetAtPath<Texture2D>(CloudSkyLiteRealSky.GalaxyPath)
+                             ?? FindFirstTexture("Assets/CloudSky/Textures/Celestial", "svs")
                              ?? FindFirstTexture("Assets/CloudSky/Textures/Celestial", "galaxy")
                              ?? FindFirstTexture("Assets/CloudSky/Textures/Celestial", "milky");
-                if (gal != null) mat.SetTexture("_ObservedGalaxyTex", gal);
+                if (gal != null)
+                {
+                    mat.SetTexture("_ObservedGalaxyTex", gal);
+                    if (!mat.HasProperty("_GalaxySource") || mat.GetFloat("_GalaxySource") < 0.5f)
+                        mat.SetFloat("_GalaxySource", 1f);
+                }
             }
             if (mat.GetTexture("_RealStarData") == null)
             {
-                Texture2D stars = FindFirstTexture("Assets/CloudSky/Generated/RealSky", "star")
+                Texture2D stars = AssetDatabase.LoadAssetAtPath<Texture2D>(CloudSkyLiteRealSky.DataPath)
+                               ?? FindFirstTexture("Assets/CloudSky/Generated/RealSky", "star")
                                ?? FindFirstTexture("Assets/CloudSky/Generated/RealSky", "hyg");
                 if (stars != null)
                 {

@@ -29,3 +29,8 @@
 *.VC.db
 .DS_Store
 Thumbs.db
+
+# Optional 34.7 MB NASA SVS source, only needed to rebuild the NASA galaxy map.
+# Re-download https://svs.gsfc.nasa.gov/4851 (milkyway_2020_4k.exr) as
+# Assets/CloudSkyLite/Sources~/Celestial/NASA-SVS2020-MilkyWay.exr when rebuilding.
+/Assets/CloudSkyLite/Sources~/Celestial/NASA-SVS2020-MilkyWay.exr

@@ -353,19 +353,14 @@ float3 CS25DStarScintillationMod(float3 starSeed, float worldElevY, float animTi
     return exp(spread * wave - 0.5 * spread * spread);
 }
 
-float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, float skyBackground)
+float3 CS25DStarsRadianceEx(float worldElevY, float3 rotDir, float3 eqDir, float rayFootprint, float animTime, float skyBackground)
 {
     if (_StarsEnabled < 0.5 || _StarIntensity <= 0.0)
         return 0.0;
 
-    float3 worldDir = normalize(direction);
     // Optional real HYG catalog path (compatible with CloudSky's RealSky texture)
     if (_StarSource > 0.5 && _RealStarData_TexelSize.z >= 4.0)
     {
-        float3 eqDir = normalize(float3(
-            dot(worldDir, _WorldToEquatorial0.xyz),
-            dot(worldDir, _WorldToEquatorial1.xyz),
-            dot(worldDir, _WorldToEquatorial2.xyz)));
         float4 bucket = CS25DReadRealStar(CS25DRealStarBucket(eqDir));
         float size = clamp(_StarSize, 0.008, 0.08) * (CS25D_PI / 180.0);
         float pixelSig = min(max(rayFootprint, 1e-6) * 0.5, 0.005);
@@ -382,7 +377,7 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, 
             float d2 = dot(diff, diff);
             if (d2 > 16.0 * var) continue;
             float3 col = CS25DReadRealStar(bucket.x + idx * 2.0 + 1.0).rgb
-                       * CS25DStarScintillationMod(star.xyz * 1000.0, worldDir.y, animTime);
+                       * CS25DStarScintillationMod(star.xyz * 1000.0, worldElevY, animTime);
             float flux = 0.000436332 * 0.000436332 * 24.0 * pow(10.0, -0.4 * star.w);
             // Per-star contrast control preserves bright stars before faint ones on a lit night sky.
             float visibleFlux = flux * max(_StarIntensity, 0.0);
@@ -395,7 +390,6 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, 
     // Fast procedural spherical-grid starfield (3x3x3 neighbor shell, 0 textures!)
     if (_StarDensity <= 0.0)
         return 0.0;
-    float3 rotDir = CS25DRotateCelestial(worldDir);
     const float shellR = 46.0;
     int3 center = (int3)floor(rotDir * shellR);
     uint seed = (uint)max(_StarSeed, 0.0);
@@ -449,7 +443,7 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, 
             ? lerp(float3(0.72, 0.83, 1.0), float3(1.0, 0.98, 0.95), colorIdx / 0.7)
             : lerp(float3(1.0, 0.98, 0.95), float3(1.0, 0.81, 0.61), (colorIdx - 0.7) / 0.3);
         tint /= dot(tint, float3(0.2126, 0.7152, 0.0722));
-        tint *= CS25DStarScintillationMod(sDir * 1000.0, worldDir.y, animTime);
+        tint *= CS25DStarScintillationMod(sDir * 1000.0, worldElevY, animTime);
         sum += tint * (gaussian * flux / max(var, 1e-12));
     }
 
@@ -463,6 +457,17 @@ float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, 
         * (2.0 * CS25D_PI) * 0.000436332 * 0.000436332 * meanBrightness;
     sum = lerp(meanRadiance * float3(0.986, 0.994, 1.097), sum, resolvedWeight);
     return max(sum * _StarIntensity, 0.0);
+}
+
+float3 CS25DStarsRadiance(float3 direction, float rayFootprint, float animTime, float skyBackground)
+{
+    float3 worldDir = normalize(direction);
+    float3 rotDir = CS25DRotateCelestial(worldDir);
+    float3 eqDir = normalize(float3(
+        dot(rotDir, _WorldToEquatorial0.xyz),
+        dot(rotDir, _WorldToEquatorial1.xyz),
+        dot(rotDir, _WorldToEquatorial2.xyz)));
+    return CS25DStarsRadianceEx(worldDir.y, rotDir, eqDir, rayFootprint, animTime, skyBackground);
 }
 
 // Filtered 3D value noise used for optional observed-panorama fine structure.
@@ -493,21 +498,15 @@ float CS25DGalaxyFilteredNoise(float3 position, float footprint, uint nseed)
     return lerp(0.5, CS25DGalaxyValueNoise(position, nseed), resolved);
 }
 
-float3 CS25DGalaxyRadiance(float3 direction, float rayFootprint)
+float3 CS25DGalaxyRadianceEx(float3 rotDir, float3 eqDir, float rayFootprint)
 {
     if (_GalaxyEnabled < 0.5 || _GalaxyIntensity <= 0.0)
         return 0.0;
 
-    float3 worldDir = normalize(direction);
     float galMip = clamp(log2(max(rayFootprint * 325.0, 1.0)), 0.0, 8.0);
 
     if (_ObservedGalaxyTex_TexelSize.z > 4.0)
     {
-        float3 eqDir = normalize(float3(
-            dot(worldDir, _WorldToEquatorial0.xyz),
-            dot(worldDir, _WorldToEquatorial1.xyz),
-            dot(worldDir, _WorldToEquatorial2.xyz)));
-
         // Mode 1 & 2: Observed Milky Way panorama in J2000 Galactic coordinates (l, b).
         // (Both CloudLite_ESO_MilkyWay and CloudLite_NASA_MilkyWay are stored in Galactic
         // plate-carree so the Milky Way band sits on the equator with zero polar pinching.)
@@ -531,7 +530,7 @@ float3 CS25DGalaxyRadiance(float3 direction, float rayFootprint)
     }
 
     // Procedural fallback Milky Way band if no panorama texture is assigned
-    float3 d = CS25DRotateCelestial(worldDir);
+    float3 d = rotDir;
     float3 galAxis = normalize(float3(-0.55, 0.62, 0.56));
     float3 galRight = normalize(cross(float3(0.0, 1.0, 0.0), galAxis));
     float3 galUp = normalize(cross(galAxis, galRight));
@@ -567,6 +566,17 @@ float3 CS25DGalaxyRadiance(float3 direction, float rayFootprint)
 
     float density = band * (0.35 + 0.95 * fbm * fbm) * dustRift;
     return col * (density * (0.030 + 0.055 * core) * _GalaxyIntensity);
+}
+
+float3 CS25DGalaxyRadiance(float3 direction, float rayFootprint)
+{
+    float3 worldDir = normalize(direction);
+    float3 rotDir = CS25DRotateCelestial(worldDir);
+    float3 eqDir = normalize(float3(
+        dot(rotDir, _WorldToEquatorial0.xyz),
+        dot(rotDir, _WorldToEquatorial1.xyz),
+        dot(rotDir, _WorldToEquatorial2.xyz)));
+    return CS25DGalaxyRadianceEx(rotDir, eqDir, rayFootprint);
 }
 #endif
 

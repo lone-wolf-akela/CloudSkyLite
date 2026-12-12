@@ -253,6 +253,45 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                 return normalize(_SunDirection.xyz + float3(0.0, 1e-6, 0.0));
             }
 
+            void CS25DComputeCelestialBasis(float3 sunDir, out float3 eastDir, out float3 noonDir, out float3 orbitN, out float cosTheta, out float sinTheta)
+            {
+                float tiltRad = radians(clamp(_SunLatitudeTilt, 0.0, 75.0));
+                float azRad = radians(_SunAzimuthOffset);
+                float sA, cA, sT, cT;
+                sincos(azRad, sA, cA);
+                sincos(tiltRad, sT, cT);
+
+                // Sun diurnal orbital frame: eastDir (06:00), noonDir (12:00), orbitN (North Celestial Pole)
+                eastDir = float3(cA, 0.0, sA);
+                noonDir = float3(sT * sA, cT, -sT * cA);
+                orbitN  = float3(-cT * sA, sT, cT * cA);
+
+                if (_SunControlMode > 1.5)
+                {
+                    float tSec = CS25DCloudTime();
+                    float hour = _TimeOfDay + ((_AutoCycleSpeed > 0.0) ? ((tSec / 60.0) * _AutoCycleSpeed) : 0.0);
+                    float theta = (hour - 6.0) * (CS25D_PI / 12.0);
+                    sincos(theta, sinTheta, cosTheta);
+                }
+                else
+                {
+                    float cProj = dot(sunDir, eastDir);
+                    float sProj = dot(sunDir, noonDir);
+                    float lenSq = cProj * cProj + sProj * sProj;
+                    if (lenSq > 1e-4)
+                    {
+                        float invLen = rsqrt(lenSq);
+                        cosTheta = cProj * invLen;
+                        sinTheta = sProj * invLen;
+                    }
+                    else
+                    {
+                        float theta = (_TimeOfDay - 6.0) * (CS25D_PI / 12.0);
+                        sincos(theta, sinTheta, cosTheta);
+                    }
+                }
+            }
+
             float CS25DIGN(float2 pixelCoord)
             {
                 return lerp(0.04, 0.96, frac(52.9829189 * frac(dot(pixelCoord, float2(0.06711056, 0.00583715)))));
@@ -418,12 +457,25 @@ Shader "CloudSkyLite/BIRP/Physical 2.5D Sky"
                         bool wantGalaxy = (_GalaxyEnabled > 0.5) && (galVis > 1e-4);
                         [branch] if (wantStars || wantGalaxy)
                         {
+                            float3 eastDir, noonDir, orbitN;
+                            float cosTheta, sinTheta;
+                            CS25DComputeCelestialBasis(sunDir, eastDir, noonDir, orbitN, cosTheta, sinTheta);
+                            float3 celestialDir = normalize(
+                                direction * cosTheta
+                                - cross(orbitN, direction) * sinTheta
+                                + orbitN * (dot(orbitN, direction) * (1.0 - cosTheta)));
+                            float3 rotDir = normalize(CS25DRotateCelestial(celestialDir));
+                            float3 eqDir = normalize(float3(
+                                dot(rotDir, noonDir),
+                                dot(rotDir, eastDir),
+                                dot(rotDir, orbitN)));
+
                             float3 stars = 0.0;
                             float3 galaxy = 0.0;
                             [branch] if (wantStars)
-                                stars = CS25DStarsRadiance(direction, rayFootprint, animTime, skyLuma) * starVis;
+                                stars = CS25DStarsRadianceEx(direction.y, rotDir, eqDir, rayFootprint, animTime, skyLuma) * starVis;
                             [branch] if (wantGalaxy)
-                                galaxy = CS25DGalaxyRadiance(direction, rayFootprint) * galVis;
+                                galaxy = CS25DGalaxyRadianceEx(rotDir, eqDir, rayFootprint) * galVis;
                             float moonOcc = (_MoonEnabled > 0.5) ? CS25DMoonOcclusion(direction, moonDir, rayFootprint) : 0.0;
                             float3 atmTrans = CS25DSunTransmittance(heightKm, max(direction.y, 0.001));
                             sky += (stars + galaxy) * atmTrans * (1.0 - moonOcc);

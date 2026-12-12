@@ -1183,7 +1183,7 @@ namespace CloudSkyLite.Editor
 
         private void DrawMoonAndStarsCard()
         {
-            if (!MatchesSearch("月亮 月相 月华 星空 星星 银河 moon lunar corona stars milky way galaxy"))
+            if (!MatchesSearch("月亮 月相 月华 星空 星星 银河 moon lunar corona stars milky way galaxy hdr exr png nasa resolution 分辨率"))
                 return;
 
             bool open = HasSearch || foldMoonAndStars;
@@ -1226,14 +1226,19 @@ namespace CloudSkyLite.Editor
             if (targetMaterial.GetFloat("_GalaxyEnabled") > 0.5f)
             {
                 DrawFloatProp("_GalaxyIntensity", CloudSkyLiteLoc.Tr("银河亮度", "天の川の明るさ", "Milky Way Brightness"), 0f, 4f, 1.0f);
+                DrawGalaxySourceProp();
                 if (ExpertMode || HasSearch)
                 {
-                    DrawGalaxySourceProp();
                     DrawFloatProp("_GalaxySaturation", CloudSkyLiteLoc.Tr("银河饱和度", "天の川の彩度", "Milky Way Saturation"), 0f, 2f, 0.85f);
                     DrawFloatProp("_GalaxyContrast", CloudSkyLiteLoc.Tr("银河对比度", "天の川のコントラスト", "Milky Way Contrast"), 0.5f, 2f, 1.05f);
                     if (targetMaterial.HasProperty("_ObservedGalaxyTex") && targetMaterial.GetTexture("_ObservedGalaxyTex") != null)
                         DrawFloatProp("_GalaxyFineDetail", CloudSkyLiteLoc.Tr("观测银河程序化细节", "観測天の川の微細構造", "Observed Galaxy Fine Detail"), 0f, 1f, 0f);
                 }
+                int galaxySource = targetMaterial.HasProperty("_GalaxySource")
+                    ? Mathf.Clamp(Mathf.RoundToInt(targetMaterial.GetFloat("_GalaxySource")), 0, 2)
+                    : 0;
+                if (galaxySource == 2 || HasSearch)
+                    DrawNasaGalaxyExportControls();
             }
 
             GUILayout.Space(3f);
@@ -1412,6 +1417,81 @@ namespace CloudSkyLite.Editor
                 EditorUtility.SetDirty(targetMaterial);
                 SceneView.RepaintAll();
             }
+        }
+
+        private void DrawNasaGalaxyExportControls()
+        {
+            CloudSkyLiteGuiStyle.DrawSubHeader(CloudSkyLiteLoc.Tr(
+                "NASA 银河贴图生成设置", "NASA 天の川テクスチャ出力設定", "NASA Milky Way Export Settings"));
+
+            bool hdr = CloudSkyLiteRealSky.NasaOutputHdr;
+            bool nextHdr = EditorGUILayout.Toggle(
+                CloudSkyLiteLoc.Tr("输出 HDR (.exr · 线性半浮点)", "HDR で出力 (.exr · 線形ハーフフロート)", "Output HDR (.exr · Linear Half-Float)"),
+                hdr);
+            if (nextHdr != hdr)
+                CloudSkyLiteRealSky.NasaOutputHdr = nextHdr;
+
+            int width = CloudSkyLiteRealSky.NasaOutputWidth;
+            int nextWidth = EditorGUILayout.IntPopup(
+                CloudSkyLiteLoc.Tr("输出分辨率", "出力解像度", "Output Resolution"),
+                width,
+                new[]
+                {
+                    CloudSkyLiteLoc.Tr("1024 × 512（轻量）", "1024 × 512 (軽量)", "1024 × 512 (Light)"),
+                    CloudSkyLiteLoc.Tr("2048 × 1024（默认平衡）", "2048 × 1024 (標準)", "2048 × 1024 (Default)"),
+                    CloudSkyLiteLoc.Tr("4096 × 2048（原图全分辨率）", "4096 × 2048 (原図フル解像度)", "4096 × 2048 (Full 4K Source)")
+                },
+                new[] { 1024, 2048, 4096 });
+            if (nextWidth != width)
+                CloudSkyLiteRealSky.NasaOutputWidth = nextWidth;
+
+            Texture2D boundTex = targetMaterial.HasProperty("_ObservedGalaxyTex")
+                ? targetMaterial.GetTexture("_ObservedGalaxyTex") as Texture2D
+                : null;
+            string boundSummary = boundTex != null
+                ? $"{Path.GetFileName(AssetDatabase.GetAssetPath(boundTex))} ({boundTex.width}×{boundTex.height} · {boundTex.format})"
+                : CloudSkyLiteLoc.Tr("未绑定", "未設定", "None");
+            string targetFile = Path.GetFileName(CloudSkyLiteRealSky.ActiveNasaOutputPath);
+            bool sourceExists = File.Exists(CloudSkyLiteRealSky.NasaGalaxyPath);
+            CloudSkyLiteGuiStyle.DrawMutedNote(
+                CloudSkyLiteLoc.Tr("当前材质贴图：", "現在のマテリアル：", "Active Material Tex: ") + boundSummary + "\n" +
+                CloudSkyLiteLoc.Tr("目标输出：", "出力先：", "Target Output: ") + targetFile +
+                $" ({nextWidth}×{nextWidth / 2}, {(nextHdr ? "HDR EXR" : "LDR PNG")})" +
+                (sourceExists ? "" : CloudSkyLiteLoc.Tr("\n⚠ 缺少源文件 Sources~/Celestial/NASA-SVS2020-MilkyWay.exr", "\n⚠ ソースファイルが見つかりません", "\n⚠ Missing NASA-SVS2020-MilkyWay.exr")));
+
+            GUILayout.Space(3f);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                using (new EditorGUI.DisabledScope(!sourceExists))
+                {
+                    if (CloudSkyLiteGuiStyle.DrawAccentButton(
+                        CloudSkyLiteLoc.Tr("重新生成并应用 NASA 银河贴图", "NASA 天の川テクスチャを再生成して適用", "Regenerate & Apply NASA Milky Way"),
+                        CloudSkyLiteGuiStyle.AccentNight, 26f))
+                    {
+                        Texture2D generated = CloudSkyLiteRealSky.BuildNasaGalaxy(true, nextWidth, nextHdr);
+                        if (generated != null)
+                        {
+                            Undo.RecordObject(targetMaterial, "Regenerate NASA Milky Way Texture");
+                            targetMaterial.SetTexture("_ObservedGalaxyTex", generated);
+                            targetMaterial.SetFloat("_GalaxySource", 2f);
+                            EditorUtility.SetDirty(targetMaterial);
+                            AssetDatabase.SaveAssets();
+                            EditorGUIUtility.PingObject(generated);
+                            SceneView.RepaintAll();
+                        }
+                    }
+                }
+                Texture2D targetAsset = AssetDatabase.LoadAssetAtPath<Texture2D>(CloudSkyLiteRealSky.ActiveNasaOutputPath) ?? boundTex;
+                using (new EditorGUI.DisabledScope(targetAsset == null))
+                {
+                    if (CloudSkyLiteGuiStyle.DrawSecondaryButton(
+                        CloudSkyLiteLoc.Content("定位贴图", "表示", "Ping"), 26f, 76f))
+                    {
+                        EditorGUIUtility.PingObject(targetAsset);
+                    }
+                }
+            }
+            GUILayout.Space(3f);
         }
 
         private void DrawRainbowCard()

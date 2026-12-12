@@ -88,7 +88,34 @@ namespace CloudSkyLite.Editor
         public const string GalaxyPath = GeneratedFolder + "/CloudLite_ESO_MilkyWay.png";
         public const string NasaGalaxyPath = CelestialFolder + "/NASA-SVS2020-MilkyWay.exr";
         public const string NasaOutputPath = GeneratedFolder + "/CloudLite_NASA_MilkyWay.png";
+        public const string NasaHdrOutputPath = GeneratedFolder + "/CloudLite_NASA_MilkyWay.exr";
+        private const string NasaOutputHdrPrefKey = "CloudSkyLite.RealSky.NasaOutputHdr";
+        private const string NasaOutputWidthPrefKey = "CloudSkyLite.RealSky.NasaOutputWidth";
         public const string MoonAlbedoPath = GeneratedFolder + "/CloudLite_MoonAlbedo.jpg";
+
+        public static bool NasaOutputHdr
+        {
+            get => EditorPrefs.GetBool(NasaOutputHdrPrefKey, false);
+            set => EditorPrefs.SetBool(NasaOutputHdrPrefKey, value);
+        }
+
+        public static int NasaOutputWidth
+        {
+            get
+            {
+                int w = EditorPrefs.GetInt(NasaOutputWidthPrefKey, GalaxyDefaultWidth);
+                if (w != 1024 && w != 2048 && w != 4096)
+                    return GalaxyDefaultWidth;
+                return w;
+            }
+            set
+            {
+                int clamped = value <= 1024 ? 1024 : (value >= 4096 ? 4096 : 2048);
+                EditorPrefs.SetInt(NasaOutputWidthPrefKey, clamped);
+            }
+        }
+
+        public static string ActiveNasaOutputPath => NasaOutputHdr ? NasaHdrOutputPath : NasaOutputPath;
         public const int Cells = 32;
         public const int DataWidth = 1024;
         public const float SearchMargin = 0.025f;
@@ -351,15 +378,19 @@ namespace CloudSkyLite.Editor
 
         /// <summary>
         /// NASA SVS "Deep Star Maps 2020" Milky-Way-only layer (public domain, NASA/Goddard
-        /// SVS; Gaia DR2 ESA/Gaia/DPAC) normalized into the same 0..1 diffuse convention as
-        /// the ESO panorama, but kept in J2000 equatorial plate-carree parameterization.
-        /// The raw EXR lives in an ignored "Sources~" folder, so it is copied to a temporary
-        /// importable path, read back as HDR float, normalized and re-emitted as a compact PNG.
+        /// SVS; Gaia DR2 ESA/Gaia/DPAC) reprojected into J2000 Galactic plate-carree
+        /// coordinates matching the ESO panorama.
+        /// Can emit either a normalized 8-bit sRGB PNG (BC7) or a linear 16-bit half-float
+        /// HDR EXR (BC6H) preserving >1.0 galactic-core highlights.
         /// </summary>
-        public static Texture2D BuildNasaGalaxy(bool rebuild = false, int targetWidth = GalaxyDefaultWidth)
+        public static Texture2D BuildNasaGalaxy(bool rebuild = false, int targetWidth = -1, bool? outputHdr = null)
         {
-            var existing = AssetDatabase.LoadAssetAtPath<Texture2D>(NasaOutputPath);
-            if (existing != null && !rebuild)
+            int resolvedWidth = Mathf.Clamp(Mathf.ClosestPowerOfTwo(targetWidth > 0 ? targetWidth : NasaOutputWidth), 1024, 4096);
+            bool useHdr = outputHdr ?? NasaOutputHdr;
+            string outPath = useHdr ? NasaHdrOutputPath : NasaOutputPath;
+
+            var existing = AssetDatabase.LoadAssetAtPath<Texture2D>(outPath);
+            if (existing != null && !rebuild && existing.width == resolvedWidth)
                 return existing;
             if (!File.Exists(NasaGalaxyPath))
             {
@@ -385,7 +416,7 @@ namespace CloudSkyLite.Editor
                     importer.isReadable = true;
                     importer.npotScale = TextureImporterNPOTScale.None;
                     importer.textureCompression = TextureImporterCompression.Uncompressed;
-                    importer.maxTextureSize = 2048;
+                    importer.maxTextureSize = resolvedWidth;
                     importer.SaveAndReimport();
                 }
                 AssetDatabase.ImportAsset(TempPath, ImportAssetOptions.ForceSynchronousImport);
@@ -418,30 +449,49 @@ namespace CloudSkyLite.Editor
                 float Percentile(float q) =>
                     sample[Mathf.Clamp(Mathf.RoundToInt(sample.Count * q), 0, sample.Count - 1)];
 
-                // Subtract only the faintest empty-space bias and map linear HDR into 0..1 linear
-                // via a single filmic Reinhard curve (no double-gamma Pow!), preserving the warm
-                // golden bulge and dark dust lanes of the original SVS 2020 EXR.
-                float floorValue = Percentile(0.25f);
+                // Subtract empty-space bias.
+                // LDR mode maps into 0..1 sRGB via a filmic Reinhard curve; HDR mode keeps pure
+                // linear radiance scaled to p99.8 = 1.0 without Reinhard compression or Clamp01.
+                float floorValue = Percentile(useHdr ? 0.15f : 0.25f);
                 float whiteRef = Mathf.Max(Percentile(0.998f) - floorValue, 1e-6f);
 
                 for (int i = 0; i < pixels.Length; ++i)
                 {
                     float l = luma[i];
                     float shifted = Mathf.Max(l - floorValue, 0f);
-                    float x = (shifted / whiteRef) * 1.6f;
-                    float mapped = x / (1f + 0.6f * x);
+                    float mapped;
+                    if (useHdr)
+                    {
+                        mapped = shifted / whiteRef;
+                    }
+                    else
+                    {
+                        float x = (shifted / whiteRef) * 1.6f;
+                        mapped = x / (1f + 0.6f * x);
+                    }
                     float gain = l > 1e-9f ? mapped / l : 0f;
                     Color c = pixels[i];
-                    pixels[i] = new Color(
-                        Mathf.LinearToGammaSpace(Mathf.Clamp01(c.r * gain)),
-                        Mathf.LinearToGammaSpace(Mathf.Clamp01(c.g * gain)),
-                        Mathf.LinearToGammaSpace(Mathf.Clamp01(c.b * gain)), 1f);
+                    if (useHdr)
+                    {
+                        pixels[i] = new Color(
+                            Mathf.Max(c.r * gain, 0f),
+                            Mathf.Max(c.g * gain, 0f),
+                            Mathf.Max(c.b * gain, 0f), 1f);
+                    }
+                    else
+                    {
+                        pixels[i] = new Color(
+                            Mathf.LinearToGammaSpace(Mathf.Clamp01(c.r * gain)),
+                            Mathf.LinearToGammaSpace(Mathf.Clamp01(c.g * gain)),
+                            Mathf.LinearToGammaSpace(Mathf.Clamp01(c.b * gain)), 1f);
+                    }
                 }
 
                 // Reproject from J2000 Equatorial (NASA SVS 4851: u = frac(0.5 - RA/2pi), v = 0.5 + Dec/pi)
                 // into J2000 Galactic plate-carree (l, b) matching CloudLite_ESO_MilkyWay, so the Milky Way
                 // band sits along the equator (b = 0) with 1:1 aspect ratio and zero polar pinching.
-                var rawTex = new Texture2D(width, height, TextureFormat.RGBA32, false, false);
+                var rawTex = new Texture2D(width, height,
+                    useHdr ? TextureFormat.RGBAHalf : TextureFormat.RGBA32, false, useHdr);
                 rawTex.wrapModeU = TextureWrapMode.Repeat;
                 rawTex.wrapModeV = TextureWrapMode.Clamp;
                 rawTex.filterMode = FilterMode.Bilinear;
@@ -474,7 +524,8 @@ namespace CloudSkyLite.Editor
                 }
                 Object.DestroyImmediate(rawTex);
 
-                output = new Texture2D(width, height, TextureFormat.RGB24, false, false);
+                output = new Texture2D(width, height,
+                    useHdr ? TextureFormat.RGBAHalf : TextureFormat.RGB24, false, useHdr);
                 output.SetPixels(galPixels);
                 output.Apply(false, false);
 
@@ -484,15 +535,17 @@ namespace CloudSkyLite.Editor
                 if (procShader != null)
                 {
                     var procMat = new Material(procShader);
-                    var rt1 = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-                    var rt2 = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                    var rtFormat = useHdr ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32;
+                    var rtReadWrite = useHdr ? RenderTextureReadWrite.Linear : RenderTextureReadWrite.sRGB;
+                    var rt1 = RenderTexture.GetTemporary(width, height, 0, rtFormat, rtReadWrite);
+                    var rt2 = RenderTexture.GetTemporary(width, height, 0, rtFormat, rtReadWrite);
                     var prevRt = RenderTexture.active;
                     bool prevSrgb = GL.sRGBWrite;
                     try
                     {
                         output.wrapModeU = TextureWrapMode.Repeat;
                         output.wrapModeV = TextureWrapMode.Clamp;
-                        GL.sRGBWrite = true;
+                        GL.sRGBWrite = !useHdr;
                         Graphics.Blit(output, rt1);
                         int[] passes = { 0, 0, 1, 1 };
                         for (int p = 0; p < passes.Length; ++p)
@@ -518,24 +571,28 @@ namespace CloudSkyLite.Editor
                     }
                 }
 
-                File.WriteAllBytes(NasaOutputPath, output.EncodeToPNG());
-                AssetDatabase.ImportAsset(NasaOutputPath, ImportAssetOptions.ForceSynchronousImport);
+                byte[] encoded = useHdr
+                    ? output.EncodeToEXR(Texture2D.EXRFlags.CompressZIP)
+                    : output.EncodeToPNG();
+                File.WriteAllBytes(outPath, encoded);
+                AssetDatabase.ImportAsset(outPath, ImportAssetOptions.ForceSynchronousImport);
 
-                var outImporter = (TextureImporter)AssetImporter.GetAtPath(NasaOutputPath);
+                var outImporter = (TextureImporter)AssetImporter.GetAtPath(outPath);
                 if (outImporter != null)
                 {
-                    outImporter.sRGBTexture = true;
+                    outImporter.sRGBTexture = !useHdr;
                     outImporter.mipmapEnabled = true;
-                    outImporter.maxTextureSize = Mathf.Clamp(targetWidth, 1024, 4096);
+                    outImporter.maxTextureSize = width;
                     outImporter.npotScale = TextureImporterNPOTScale.None;
                     outImporter.textureCompression = TextureImporterCompression.CompressedHQ;
                     outImporter.wrapModeU = TextureWrapMode.Repeat;
                     outImporter.wrapModeV = TextureWrapMode.Clamp;
                     outImporter.SaveAndReimport();
                 }
-                Debug.Log("[CloudSkyLite] NASA SVS 2020 Milky Way normalized: " + width + "x" + height
+                Debug.Log("[CloudSkyLite] NASA SVS 2020 Milky Way (" + (useHdr ? "HDR EXR" : "LDR PNG") + "): "
+                    + width + "x" + height + " -> " + outPath
                     + " floor=" + floorValue.ToString("G4") + " whiteRef=" + whiteRef.ToString("G4"));
-                return AssetDatabase.LoadAssetAtPath<Texture2D>(NasaOutputPath);
+                return AssetDatabase.LoadAssetAtPath<Texture2D>(outPath);
             }
             finally
             {
@@ -555,9 +612,10 @@ namespace CloudSkyLite.Editor
         {
             if (source >= 2)
             {
-                Texture2D nasa = AssetDatabase.LoadAssetAtPath<Texture2D>(NasaOutputPath);
+                string nasaPath = ActiveNasaOutputPath;
+                Texture2D nasa = AssetDatabase.LoadAssetAtPath<Texture2D>(nasaPath);
                 if (nasa == null && File.Exists(NasaGalaxyPath))
-                    nasa = BuildNasaGalaxy();
+                    nasa = BuildNasaGalaxy(false, NasaOutputWidth, NasaOutputHdr);
                 return nasa;
             }
             if (source >= 1)
